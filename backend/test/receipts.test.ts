@@ -177,3 +177,81 @@ test('attachment: attach-only upload, replace, remove, closed month locked', { t
   assert.equal(closed.status, 200, JSON.stringify(closed.body));
   assert.equal((await call('PUT', `/expenses/${exp._id}`, owner, { receipt_id: other._id })).status, 423);
 });
+
+test('multiple attachments: supporting files with labels, order, checks, audit, lock', { timeout: 60_000 }, async () => {
+  const owner = await login('owner@test.com');
+  const org = (await call('POST', '/organizations', owner, { organization_name: 'Multi Co' })).body;
+  const store = async (file: string, orgId = org._id) => {
+    const fd = form(orgId, file, 'image/png');
+    fd.append('extract', '0');
+    return (await call('POST', '/receipts', owner, fd)).body.receipt._id as string;
+  };
+  const invoice = await store('thai-tax-invoice.png');
+  const slip = await store('english-retail.png');
+  const quote = await store('short-be-year.png');
+
+  // Create with a main file and one supporting file
+  const created = await call('POST', '/expenses', owner, {
+    organization_id: org._id, vendor_name: 'Contractor', total: 10700, date: '2026-12-03', status: 'confirmed',
+    receipt_id: invoice, attachments: [{ receipt_id: slip, label: 'payment_slip' }],
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.attachments.length, 1);
+  assert.equal(created.body.attachments[0].label, 'payment_slip');
+  assert.equal(created.body.attachments[0].filename, 'english-retail.png');
+  const id = created.body._id;
+
+  // Add a quotation first in order; list returns attachments too
+  const two = await call('PUT', `/expenses/${id}`, owner, {
+    attachments: [{ receipt_id: quote, label: 'quotation' }, { receipt_id: slip, label: 'payment_slip' }],
+  });
+  assert.equal(two.status, 200);
+  assert.deepEqual(two.body.attachments.map((a: { label: string }) => a.label), ['quotation', 'payment_slip']);
+  const listed = (await call('GET', `/expenses?organization_id=${org._id}`, owner)).body.find((e: { _id: string }) => e._id === id);
+  assert.equal(listed.attachments.length, 2);
+  assert.equal(listed.receipt_id, invoice); // main file unchanged
+
+  // A PUT without attachments leaves them alone
+  assert.equal((await call('PUT', `/expenses/${id}`, owner, { notes: 'paid 50%' })).body.attachments.length, 2);
+
+  // Rejected: bad label, duplicate, the main file again, another organization's file, too many
+  const bad = (attachments: unknown) => call('PUT', `/expenses/${id}`, owner, { attachments });
+  assert.equal((await bad([{ receipt_id: slip, label: 'selfie' }])).status, 400);
+  assert.equal((await bad([{ receipt_id: slip }, { receipt_id: slip }])).status, 400);
+  assert.equal((await bad([{ receipt_id: invoice, label: 'other' }])).status, 400);
+  const org2 = (await call('POST', '/organizations', owner, { organization_name: 'Elsewhere' })).body;
+  assert.equal((await bad([{ receipt_id: await store('english-retail.png', org2._id) }])).status, 400);
+  assert.equal((await bad(Array.from({ length: 11 }, (_, i) => ({ receipt_id: `x${i}` })))).status, 400);
+  // Making a supporting file the main one without moving it is refused
+  assert.equal((await call('PUT', `/expenses/${id}`, owner, { receipt_id: slip })).status, 400);
+  // Swap: slip becomes main, invoice becomes supporting
+  const swapped = await call('PUT', `/expenses/${id}`, owner, {
+    receipt_id: slip, attachments: [{ receipt_id: invoice, label: 'other' }, { receipt_id: quote, label: 'quotation' }],
+  });
+  assert.equal(swapped.status, 200);
+  assert.equal(swapped.body.receipt_id, slip);
+
+  // Uploading a supporting file again is reported as already on this expense
+  const fd = form(org._id, 'short-be-year.png', 'image/png');
+  fd.append('extract', '0');
+  assert.equal((await call('POST', '/receipts', owner, fd)).body.duplicates[0].id, id);
+
+  // Audit records the change
+  const log = await db.query(`SELECT detail FROM audit_log WHERE entity_id = $1 AND action = 'update'`, [id]);
+  assert.ok(log.rows.some((r: { detail: string }) => JSON.parse(r.detail).changes?.attachments));
+
+  // Remove all; closed month then locks attachments
+  assert.deepEqual((await call('PUT', `/expenses/${id}`, owner, { attachments: [] })).body.attachments, []);
+  await call('PUT', `/expenses/${id}`, owner, { status: 'disabled' });
+  assert.equal((await call('POST', '/accounting/periods/close', owner, { organization_id: org._id, month: '2026-12' })).status, 200);
+  assert.equal((await call('PUT', `/expenses/${id}`, owner, { attachments: [{ receipt_id: quote, label: 'quotation' }] })).status, 423);
+  // Sending the same (empty) list is not a change, so it isn't blocked
+  assert.equal((await call('PUT', `/expenses/${id}`, owner, { attachments: [] })).status, 200);
+
+  // Deleting an expense removes its links
+  const e2 = (await call('POST', '/expenses', owner, {
+    organization_id: org._id, vendor_name: 'X', total: 1, date: '2027-01-02', status: 'confirmed', attachments: [{ receipt_id: quote, label: 'other' }],
+  })).body;
+  assert.equal((await call('DELETE', `/expenses/${e2._id}`, owner)).status, 204);
+  assert.equal((await db.query('SELECT 1 FROM expense_attachments WHERE expense_id = $1', [e2._id])).rows.length, 0);
+});

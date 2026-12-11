@@ -308,10 +308,10 @@ window.SettingsPage = {
             const cols = [
                 ['Date', 'date'], ['Vendor', 'vendor_name'], ['Vendor tax ID', 'vendor_taxid'], ['Branch', 'vendor_branch'], ['Invoice no.', 'invoice_number'],
                 ['Category', 'category'], ['Subtotal', 'subtotal'], ['VAT', 'tax_amount'], ['Total', 'total'],
-                ['Currency', 'currency'], ['Status', 'status'], ['Notes', 'notes'], ['Has original file', 'receipt_id'],
+                ['Currency', 'currency'], ['Status', 'status'], ['Notes', 'notes'], ['Has original file', 'receipt_id'], ['Supporting files', 'attachments'],
             ];
             const NUMERIC = ['subtotal', 'tax_amount', 'total'];
-            const value = (r, k) => k === 'receipt_id' ? (r.receipt_id ? 'yes' : 'no') : k === 'date' ? String(r.date || '').slice(0, 10) : r[k];
+            const value = (r, k) => k === 'receipt_id' ? (r.receipt_id ? 'yes' : 'no') : k === 'attachments' ? (r.attachments || []).map(a => a.label).join(', ') : k === 'date' ? String(r.date || '').slice(0, 10) : r[k];
             downloadCsv(`${this.org()?.organization_name || 'docflow'}_expenses_${new Date().toISOString().slice(0, 10)}.csv`, [
                 cols.map(c => csvCell(c[0])),
                 ...rows.map(r => cols.map(([, k]) => csvCell(value(r, k), { taxId: k === 'vendor_taxid', numeric: NUMERIC.includes(k) }))),

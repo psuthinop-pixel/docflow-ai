@@ -71,11 +71,13 @@ export function receiptsRouter(db: Db, opts: ReceiptOptions): Router {
       );
 
       if (attachOnly) {
-        // Same file already on another expense of this organization: let the person decide.
+        // Same file already on an expense of this organization (main or supporting): let the person decide.
         const duplicates = await all(
           db,
-          `SELECT e.id, e.vendor_name, e.invoice_number, e.total, e.date FROM expenses e
-           JOIN receipts r ON r.id = e.receipt_id WHERE e.organization_id = $1 AND r.sha256 = $2`,
+          `SELECT DISTINCT e.id, e.vendor_name, e.invoice_number, e.total, e.date FROM expenses e
+           LEFT JOIN expense_attachments a ON a.expense_id = e.id
+           JOIN receipts r ON r.id = e.receipt_id OR r.id = a.receipt_id
+           WHERE e.organization_id = $1 AND r.sha256 = $2`,
           [orgId, sha256],
         );
         return res.status(201).json({ receipt: toApi((await findOwned(id, req.user!.id))!), fields: {}, warnings: [], duplicates });

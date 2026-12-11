@@ -175,7 +175,7 @@ window.ReceiptsPage = {
               </td>
               <td><span class="badge badge-${esc(e.status)}">${esc(e.status)}</span></td>
               <td style="text-align:right">
-                ${e.receipt_id ? `<button class="btn btn-ghost btn-sm" onclick="ReceiptsPage.openFile('${e.receipt_id}')"${F ? ' aria-label="Open file"' : ''}>${UI.icon('clip', '📎')}</button>` : ''}
+                ${e.receipt_id ? `<button class="btn btn-ghost btn-sm" onclick="ReceiptsPage.openFile('${e.receipt_id}')"${F ? ' aria-label="Open file"' : ''} title="${1 + (e.attachments || []).length} file(s)">${UI.icon('clip', '📎')}${(e.attachments || []).length ? `<span style="font-size:0.7rem;margin-left:2px">+${e.attachments.length}</span>` : ''}</button>` : ((e.attachments || []).length ? `<button class="btn btn-ghost btn-sm" onclick="ReceiptsPage.viewExpense(${idx})" title="Supporting files only">${UI.icon('clip', '📎')}<span style="font-size:0.7rem;margin-left:2px">${e.attachments.length}</span></button>` : '')}
                 ${this.canApprove() && e.status === 'confirmed' && !Money.fxPending(e) ? `<button class="btn btn-ghost btn-sm" onclick="ReceiptsPage.approve(${idx})">${UI.icon('check', '✔')} Approve</button>` : ''}
                 ${F && Money.fxPending(e) ? `<button class="btn btn-primary btn-sm" onclick="ReceiptsPage.viewExpense(${idx})">${UI.fui('Set FX rate')}</button>` : `<button class="btn btn-ghost btn-sm" onclick="ReceiptsPage.viewExpense(${idx})">${UI.icon('edit', '✏️')} Edit</button>`}
               </td>
@@ -305,9 +305,7 @@ window.ReceiptsPage = {
         <summary style="cursor:pointer">Raw text read from the receipt</summary>
         <pre style="white-space:pre-wrap;font-size:0.72rem;max-height:200px;overflow:auto">${esc(r.ocr_text)}</pre>
       </details>` : ''}
-      ${isEditing
-        ? `<div id="attachmentBox">${this.renderAttachment(r)}</div>`
-        : (r.receipt_id ? `<button class="btn btn-ghost btn-sm" style="margin-top:8px" onclick="ReceiptsPage.openFile('${r.receipt_id}')">📎 View original</button>` : '')}
+      <div id="attachmentBox">${this.renderAttachment(r)}</div>
       <div class="ocr-field" style="flex-direction:row;align-items:center;padding:12px;background:var(--bg-base);border-radius:8px;margin-top:10px;border:1px dashed var(--border)">
         <div style="flex:1">
             <div style="font-weight:700;font-size:0.85rem">🚫 Disable Expense</div>
@@ -325,46 +323,81 @@ window.ReceiptsPage = {
     </div>`;
   },
 
+  attachmentLabels: [
+    ['payment_slip', 'Payment slip'], ['quotation', 'Quotation'], ['delivery_note', 'Delivery note'],
+    ['contract', 'Contract'], ['other', 'Other'],
+  ],
+  thumbs: {}, // receipt id → object URL of an image thumbnail
+
+  /** Supporting files as the API takes them. */
+  attachmentKey(list) {
+    return JSON.stringify((list || []).map(a => ({ receipt_id: a.receipt_id, label: a.label || 'other' })));
+  },
+
+  attachmentsChanged(r) {
+    return this.attachmentKey(r.attachments) !== this.attachmentKey(r._origAttachments);
+  },
+
   /**
-   * Attached file on an existing expense: preview, view, replace, remove.
-   * Changes stay on screen until Update Expense saves them (receipt_id in the payload).
+   * Files on the expense: the main file (tax invoice / receipt that was read) and supporting files
+   * (payment slip, quotation...). Changes stay on screen until the expense is saved.
    */
   renderAttachment(r) {
-    const changed = (r.receipt_id || null) !== (r._origReceiptId || null);
-    const meta = r._file;
-    const kb = meta && meta.size ? `${Math.max(1, Math.round(meta.size / 1024))} KB` : '';
-    const isImg = meta && /^image\//.test(meta.mime || '');
-    const head = `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-        <div style="font-weight:700;font-size:0.85rem">📎 Receipt file</div>
-        ${changed ? `<span class="badge badge-pending" title="Click Update Expense to save">Unsaved change</span>` : ''}
+    const isEditing = !!r.id;
+    const mainChanged = isEditing && (r.receipt_id || null) !== (r._origReceiptId || null);
+    const changed = mainChanged || this.attachmentsChanged(r);
+    const list = r.attachments || [];
+    const kb = m => (m && m.size ? `${Math.max(1, Math.round(m.size / 1024))} KB` : '');
+    const thumb = (id, m) => `
+      <div onclick="ReceiptsPage.openFile('${esc(id)}')" title="Open full size" style="cursor:pointer;width:56px;height:56px;flex:none;border-radius:6px;overflow:hidden;background:var(--bg-card, #111);display:flex;align-items:center;justify-content:center;border:1px solid var(--border)">
+        ${this.thumbs[id] ? `<img src="${this.thumbs[id]}" alt="" style="width:100%;height:100%;object-fit:cover">` : `<span style="font-size:1.5rem">${m && m.mime === 'application/pdf' ? '📄' : '🧾'}</span>`}
       </div>`;
-    const input = `<input type="file" id="attachInput" accept="image/jpeg,image/png,image/webp,.pdf" style="display:none" onchange="ReceiptsPage.onAttachSelect(event)">`;
-    const undo = changed ? `<button class="btn btn-ghost btn-sm" onclick="ReceiptsPage.undoAttachment()">↩ Undo</button>` : '';
-    const box = inner => `<div style="padding:12px;background:var(--bg-base);border-radius:8px;margin-top:10px;border:1px dashed var(--border)">${head}${inner}${input}</div>`;
+    const name = m => `<div style="font-size:0.85rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${m ? esc(m.filename || 'File') : 'Loading…'}</div>`;
+    const btn = (label, onclick, title = '') => `<button class="btn btn-ghost btn-sm" style="padding:4px 8px" ${title ? `title="${title}"` : ''} onclick="${onclick}">${label}</button>`;
+    const row = inner => `<div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--border)">${inner}</div>`;
 
-    if (this.attachBusy) return box(`<div style="font-size:0.8rem;color:var(--text-secondary)">⏳ Uploading…</div>`);
-    if (!r.receipt_id) {
-      return box(`
-        <div style="font-size:0.8rem;color:var(--text-secondary);margin-bottom:8px">${changed ? 'File will be removed when you update.' : 'No file attached. The accountant needs the tax invoice or receipt for this expense.'}</div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn btn-secondary btn-sm" onclick="document.getElementById('attachInput').click()">📤 Attach file</button>${undo}
-        </div>`);
-    }
-    return box(`
-      <div style="display:flex;gap:12px;align-items:center">
-        <div onclick="ReceiptsPage.openFile('${esc(r.receipt_id)}')" title="Open full size" style="cursor:pointer;width:72px;height:72px;flex:none;border-radius:6px;overflow:hidden;background:var(--bg-card, #111);display:flex;align-items:center;justify-content:center;border:1px solid var(--border)">
-          ${isImg && this.thumbUrl ? `<img src="${this.thumbUrl}" alt="" style="width:100%;height:100%;object-fit:cover">` : `<span style="font-size:1.8rem">${meta && meta.mime === 'application/pdf' ? '📄' : '🧾'}</span>`}
-        </div>
+    const main = r.receipt_id
+      ? row(`${thumb(r.receipt_id, r._file)}
+          <div style="flex:1;min-width:0">
+            ${name(r._file)}
+            <div style="font-size:0.75rem;color:var(--text-secondary)"><span class="badge badge-info" style="font-size:0.65rem;padding:1px 6px">Main</span> Tax invoice / receipt${kb(r._file) ? ` · ${kb(r._file)}` : ''}</div>
+          </div>
+          <div style="display:flex;gap:2px;flex-wrap:wrap;justify-content:flex-end">
+            ${btn('👁', `ReceiptsPage.openFile('${esc(r.receipt_id)}')`, 'View')}
+            ${isEditing ? btn('🔄', `ReceiptsPage.pickFile('main')`, 'Replace') + btn('✖', 'ReceiptsPage.removeMain()', 'Remove') : ''}
+          </div>`)
+      : row(`<div style="flex:1;font-size:0.8rem;color:var(--text-secondary)">No main file. The accountant needs the tax invoice or receipt.</div>
+          ${btn('📤 Attach main file', `ReceiptsPage.pickFile('main')`)}`);
+
+    const extras = list.map((a, i) => row(`${thumb(a.receipt_id, a)}
         <div style="flex:1;min-width:0">
-          <div style="font-size:0.85rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${meta ? esc(meta.filename) : 'Loading…'}</div>
-          <div style="font-size:0.75rem;color:var(--text-secondary)">${[kb, meta && meta.created_at ? `uploaded ${esc(String(meta.created_at).slice(0, 10))}` : ''].filter(Boolean).join(' · ')}</div>
+          ${name(a)}
+          <select class="ocr-field-input" style="margin-top:4px;padding:3px 6px;font-size:0.75rem;height:auto" onchange="ReceiptsPage.setAttachmentLabel(${i}, this.value)">
+            ${this.attachmentLabels.map(([v, l]) => `<option value="${v}" ${v === (a.label || 'other') ? 'selected' : ''}>${l}</option>`).join('')}
+          </select>
+        </div>
+        <div style="display:flex;gap:2px;flex-wrap:wrap;justify-content:flex-end">
+          ${btn('👁', `ReceiptsPage.openFile('${esc(a.receipt_id)}')`, 'View')}
+          ${isEditing ? btn('⭐', `ReceiptsPage.makeMain(${i})`, 'Make this the main file') : ''}
+          ${btn('✖', `ReceiptsPage.removeAttachment(${i})`, 'Remove')}
+        </div>`)).join('');
+
+    return `<div style="padding:12px;background:var(--bg-base);border-radius:8px;margin-top:10px;border:1px dashed var(--border)">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;gap:8px">
+        <div style="font-weight:700;font-size:0.85rem">📎 Files <span style="font-weight:400;color:var(--text-secondary)">(${(r.receipt_id ? 1 : 0) + list.length})</span></div>
+        <div style="display:flex;gap:6px;align-items:center">
+          ${changed ? `<span class="badge badge-pending" title="Saved with the expense">Unsaved</span>` : ''}
+          ${changed && isEditing ? btn('↩ Undo', 'ReceiptsPage.undoAttachment()') : ''}
         </div>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
-        <button class="btn btn-ghost btn-sm" onclick="ReceiptsPage.openFile('${esc(r.receipt_id)}')">👁 View</button>
-        <button class="btn btn-ghost btn-sm" onclick="document.getElementById('attachInput').click()">🔄 Replace</button>
-        <button class="btn btn-ghost btn-sm" onclick="ReceiptsPage.removeAttachment()">✖ Remove</button>${undo}
-      </div>`);
+      ${main}${extras}
+      ${this.attachBusy ? `<div style="font-size:0.8rem;color:var(--text-secondary);padding-top:8px">⏳ Uploading…</div>` : ''}
+      <div style="padding-top:8px;border-top:1px solid var(--border)">
+        <button class="btn btn-secondary btn-sm" onclick="ReceiptsPage.pickFile('extra')" ${list.length >= 10 ? 'disabled title="Up to 10 supporting files"' : ''}>＋ Add supporting file</button>
+        <span style="font-size:0.72rem;color:var(--text-secondary);margin-left:6px">Payment slip, quotation, delivery note…</span>
+      </div>
+      <input type="file" id="attachInput" accept="image/jpeg,image/png,image/webp,.pdf" style="display:none" onchange="ReceiptsPage.onAttachSelect(event)">
+    </div>`;
   },
 
   refreshAttachment() {
@@ -372,40 +405,57 @@ window.ReceiptsPage = {
     if (el && this.ocrResult) el.innerHTML = this.renderAttachment(this.ocrResult);
   },
 
-  /** Load name/size and, for images, a thumbnail of the file currently shown. */
+  pickFile(target) {
+    this.attachTarget = target;
+    const input = document.getElementById('attachInput');
+    if (!input) return;
+    input.multiple = target === 'extra';
+    input.click();
+  },
+
+  /** Load the main file's details and thumbnails for every image shown; drop thumbnails no longer shown. */
   async loadAttachment() {
     const r = this.ocrResult;
-    if (this.thumbUrl) { URL.revokeObjectURL(this.thumbUrl); this.thumbUrl = null; }
-    if (!r || !r.receipt_id) return this.refreshAttachment();
-    const id = r.receipt_id;
-    try {
-      if (!r._file || r._file._id !== id) r._file = await ReceiptApi.info(id);
-      if (/^image\//.test(r._file.mime || '')) {
-        const url = await ReceiptApi.fileUrl(id);
-        if (this.ocrResult !== r || r.receipt_id !== id) { URL.revokeObjectURL(url); return; }
-        this.thumbUrl = url;
-      }
-    } catch (error) {
-      r._file = { _id: id, filename: 'File unavailable', mime: '' };
+    if (!r) return;
+    const ids = [r.receipt_id, ...(r.attachments || []).map(a => a.receipt_id)].filter(Boolean);
+    for (const [id, url] of Object.entries(this.thumbs)) {
+      if (!ids.includes(id)) { URL.revokeObjectURL(url); delete this.thumbs[id]; }
     }
-    if (this.ocrResult === r && r.receipt_id === id) this.refreshAttachment();
+    this.refreshAttachment();
+    if (r.receipt_id && (!r._file || r._file._id !== r.receipt_id)) {
+      const id = r.receipt_id;
+      try { r._file = await ReceiptApi.info(id); } catch { r._file = { _id: id, filename: 'File unavailable', mime: '' }; }
+    }
+    const metas = [[r.receipt_id, r._file], ...(r.attachments || []).map(a => [a.receipt_id, a])];
+    for (const [id, m] of metas) {
+      if (!id || this.thumbs[id] || !/^image\//.test((m && m.mime) || '')) continue;
+      try { this.thumbs[id] = await ReceiptApi.fileUrl(id); } catch { /* icon instead */ }
+    }
+    if (this.ocrResult === r) this.refreshAttachment();
   },
 
   async onAttachSelect(event) {
-    const file = event.target.files[0];
+    const files = [...event.target.files];
     event.target.value = '';
     const r = this.ocrResult;
-    if (!file || !r) return;
-    if (file.size > 10 * 1024 * 1024) return App.showToast('error', 'File is over 10 MB');
+    if (!files.length || !r) return;
+    const target = this.attachTarget || 'extra';
+    r.attachments = r.attachments || [];
     this.attachBusy = true;
     this.refreshAttachment();
     try {
-      const res = await ReceiptApi.upload(App.currentCompany, file, { extract: false });
-      const others = (res.duplicates || []).filter(d => d.id !== r.id);
-      if (others.length && !confirm(`This file is already attached to ${others.map(d => `${d.vendor_name || 'an expense'} ฿${Number(d.total || 0).toLocaleString()}`).join(', ')}. Attach it here too?`)) return;
-      r.receipt_id = res.receipt._id;
-      r._file = res.receipt;
-      App.showToast('success', '📎 File ready. Click Update Expense to save.');
+      for (const file of target === 'main' ? files.slice(0, 1) : files) {
+        if (file.size > 10 * 1024 * 1024) { App.showToast('error', `${file.name} is over 10 MB`); continue; }
+        if (target === 'extra' && r.attachments.length >= 10) { App.showToast('error', 'Up to 10 supporting files'); break; }
+        const res = await ReceiptApi.upload(App.currentCompany, file, { extract: false });
+        const others = (res.duplicates || []).filter(d => d.id !== r.id);
+        if (others.length && !confirm(`${file.name} is already on ${others.map(d => `${d.vendor_name || 'an expense'} ฿${Number(d.total || 0).toLocaleString()}`).join(', ')}. Attach it here too?`)) continue;
+        const rc = res.receipt;
+        const known = [r.receipt_id, ...r.attachments.map(a => a.receipt_id)];
+        if (known.includes(rc._id)) continue;
+        if (target === 'main') { r.receipt_id = rc._id; r._file = rc; }
+        else r.attachments.push({ receipt_id: rc._id, label: r.attachments.length ? 'other' : 'payment_slip', filename: rc.filename, mime: rc.mime, size: rc.size, created_at: rc.created_at });
+      }
     } catch (error) {
       App.showToast('error', '❌ ' + error.message);
     } finally {
@@ -414,10 +464,35 @@ window.ReceiptsPage = {
     }
   },
 
-  removeAttachment() {
+  setAttachmentLabel(i, label) {
+    const a = this.ocrResult?.attachments?.[i];
+    if (a) { a.label = label; this.refreshAttachment(); }
+  },
+
+  removeAttachment(i) {
     const r = this.ocrResult;
-    if (!r || !confirm('Remove the file from this expense? (Saved when you click Update Expense.)')) return;
+    if (!r || !r.attachments?.[i]) return;
+    r.attachments.splice(i, 1);
+    this.loadAttachment();
+  },
+
+  /** Swap a supporting file with the main file (e.g. the full tax invoice arrived after the slip was scanned). */
+  makeMain(i) {
+    const r = this.ocrResult;
+    const a = r?.attachments?.[i];
+    if (!a) return;
+    const old = r.receipt_id ? { receipt_id: r.receipt_id, label: 'other', ...(r._file || {}) } : null;
+    r.attachments.splice(i, 1, ...(old ? [{ receipt_id: old.receipt_id, label: 'other', filename: old.filename, mime: old.mime, size: old.size, created_at: old.created_at }] : []));
+    r.receipt_id = a.receipt_id;
+    r._file = { _id: a.receipt_id, filename: a.filename, mime: a.mime, size: a.size, created_at: a.created_at };
+    this.loadAttachment();
+  },
+
+  removeMain() {
+    const r = this.ocrResult;
+    if (!r || !confirm('Remove the main file from this expense? (Saved when you click Update Expense.)')) return;
     r.receipt_id = null;
+    r._file = null;
     this.loadAttachment();
   },
 
@@ -426,6 +501,7 @@ window.ReceiptsPage = {
     if (!r) return;
     r.receipt_id = r._origReceiptId || null;
     r._file = null;
+    r.attachments = (r._origAttachments || []).map(a => ({ ...a }));
     this.loadAttachment();
   },
 
@@ -536,6 +612,8 @@ window.ReceiptsPage = {
       warnings: [],
       _origReceiptId: e.receipt_id || null,
       _file: null,
+      attachments: (e.attachments || []).map(a => ({ ...a })),
+      _origAttachments: (e.attachments || []).map(a => ({ ...a })),
     };
     this.showResult();
     this.loadAttachment();
@@ -586,10 +664,14 @@ window.ReceiptsPage = {
         ocr_text: res.receipt.ocr_text,
         warnings: res.warnings,
         duplicates: res.duplicates,
+        _file: res.receipt,
+        attachments: [],
+        _origAttachments: [],
       };
       prog.style.width = '100%';
       stat.textContent = '✅ Extraction complete!';
       this.showResult();
+      this.loadAttachment();
     } catch (error) {
       console.error('OCR Error:', error);
       stat.textContent = '❌ ' + error.message;
@@ -626,6 +708,7 @@ window.ReceiptsPage = {
         : {}),
       status: isDisabled ? 'disabled' : (status || (r.status === 'approved' ? 'approved' : 'confirmed')),
       ...(isUpdate && (r.receipt_id || null) !== (r._origReceiptId || null) ? { receipt_id: r.receipt_id || null } : {}),
+      ...(this.attachmentsChanged(r) ? { attachments: JSON.parse(this.attachmentKey(r.attachments)) } : {}),
     };
 
     // Catch a rate typed the wrong way round (e.g. 0.0276 USD per THB instead of 36.25 THB per USD).

@@ -20,6 +20,9 @@ properties. Owner/operator is the user; the accountant consumes the exports.
 - Fuel VAT is not claimable by default; it stays in spend. Per-receipt `vat_claim` override ('yes' for
   pickup/van fuel, 'no' to exclude anything).
 - Capex: category Asset (or `capex = 'yes'`) is reported apart from operating spend; its VAT stays claimable.
+- Files: `expenses.receipt_id` is the main file (the tax invoice that was read; reports and duplicate checks use it).
+  Supporting files (payment slip, quotation, delivery note, contract, other) live in `expense_attachments`, max 10,
+  saved as a whole list via `attachments` on POST/PUT `/expenses`; changing them in a closed month is locked like any edit.
 - `payment_source`: 'company' (direct transfer) or 'advance' (สำรองจ่าย). `reimbursed_at` is owner/admin only.
 - Dates are Western year (dd/mm/yyyy) in exports; seller branch stored as the 5-digit RD code.
 - Approval and FX rates are owner/admin only. Closing a month: owner/admin; reopening: owner only, with a reason.
