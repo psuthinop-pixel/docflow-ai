@@ -1,6 +1,6 @@
 // Settings Page — the current property, server OCR status, account, appearance and data export
 window.SettingsPage = {
-    draft: null,      // { orgId, organization_name, color, categories } being edited
+    draft: null,      // { orgId, organization_name, color, rooms } being edited
     status: null,     // GET /system/status
     statusError: null,
 
@@ -20,7 +20,6 @@ window.SettingsPage = {
                 orgId: companyId,
                 organization_name: org.organization_name,
                 color: orgColor(org),
-                categories: [...(org.categories || [])],
                 rooms: org.rooms ?? '',
             } : null;
         }
@@ -35,6 +34,8 @@ window.SettingsPage = {
       </div>
 
       ${this.renderProperty()}
+
+      ${CategoriesSection.render(companyId)}
 
       ${AccountingSection.render(companyId)}
 
@@ -112,7 +113,7 @@ window.SettingsPage = {
       <div class="settings-section" style="border-left:3px solid ${d.color}">
         <div class="settings-title">🏢 Property</div>
         <div class="settings-subtitle">${editable
-            ? 'Name, colour and the categories offered when you review a receipt'
+            ? 'Name, rooms and colour. Categories are managed in their own section below'
             : 'Only an owner or admin can change these'}</div>
 
         <div class="form-group">
@@ -138,36 +139,12 @@ window.SettingsPage = {
           </div>
         </div>
 
-        <div class="form-group" style="margin-bottom:0">
-          <div class="form-label">Categories</div>
-          <div id="categoryChips" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${this.renderCategories()}</div>
-          ${editable ? `
-          <form style="display:flex;gap:8px;max-width:420px" onsubmit="event.preventDefault();SettingsPage.addCategory()">
-            <input class="form-input" id="newCategory" placeholder="Add a category, e.g. Utilities" maxlength="60">
-            <button class="btn btn-secondary btn-sm" type="submit" style="white-space:nowrap">+ Add</button>
-          </form>` : ''}
-        </div>
-
         ${editable ? `
         <div style="display:flex;gap:10px;margin-top:20px">
           <button class="btn btn-primary btn-sm" id="savePropertyBtn" onclick="SettingsPage.saveProperty()">💾 Save property</button>
           <button class="btn btn-ghost btn-sm" onclick="SettingsPage.resetDraft()">Undo changes</button>
         </div>` : ''}
       </div>`;
-    },
-
-    renderCategories() {
-        const d = this.draft;
-        if (!d.categories.length) {
-            return '<span style="font-size:0.8rem;color:var(--text-muted)">No categories yet: the default list is used.</span>';
-        }
-        const editable = this.canEdit();
-        return d.categories.map((c, i) => `
-          <span class="badge badge-info" style="display:inline-flex;align-items:center;gap:6px;font-size:0.78rem;padding:4px 10px">
-            ${esc(c)}
-            ${editable ? `<button onclick="SettingsPage.removeCategory(${i})" aria-label="Remove ${esc(c)}"
-              style="background:none;border:none;color:inherit;cursor:pointer;font-size:0.9rem;line-height:1">×</button>` : ''}
-          </span>`).join('');
     },
 
     /** Unlinked files (replaced, removed, or scanned and never saved): owner/admin see them, owner deletes. */
@@ -284,25 +261,6 @@ window.SettingsPage = {
         this.refreshProperty();
     },
 
-    addCategory() {
-        const input = document.getElementById('newCategory');
-        const name = (input?.value || '').trim();
-        if (!name) return;
-        if (this.draft.categories.some(c => c.toLowerCase() === name.toLowerCase())) {
-            App.showToast('info', `"${name}" is already in the list`);
-            return;
-        }
-        this.draft.categories.push(name);
-        input.value = '';
-        document.getElementById('categoryChips').innerHTML = this.renderCategories();
-        input.focus();
-    },
-
-    removeCategory(i) {
-        this.draft.categories.splice(i, 1);
-        document.getElementById('categoryChips').innerHTML = this.renderCategories();
-    },
-
     resetDraft() {
         this.draft = null;
         this.refreshProperty();
@@ -320,7 +278,6 @@ window.SettingsPage = {
             await OrganizationApi.update(d.orgId, {
                 organization_name: d.organization_name,
                 color: d.color,
-                categories: d.categories,
                 rooms: d.rooms === '' || d.rooms == null ? null : Number(d.rooms),
             });
             await App.refreshOrganizations();

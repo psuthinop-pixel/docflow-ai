@@ -73,6 +73,30 @@ window.OrganizationApi = {
         }
 
         return await response.json();
+    },
+
+    async categoryRequest(id, path, method = 'GET', body) {
+        const token = localStorage.getItem('docflow-auth');
+        if (!token) throw new Error('No auth token found');
+        const response = await fetch(`${window.docflow_url}/organizations/${encodeURIComponent(id)}/categories${path}`, {
+            method,
+            headers: { 'Authorization': `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+            body: body ? JSON.stringify(body) : undefined
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.detail || 'Category request failed');
+        return result;
+    },
+
+    /** The category list with receipts, spend and account for each, plus names only found on receipts. */
+    categories(id) { return this.categoryRequest(id, ''); },
+
+    /** Rename, or merge when `to` is already a category. Open-month receipts follow; closed months keep the old name. */
+    renameCategory(id, from, to) { return this.categoryRequest(id, '/rename', 'POST', { from, to }); },
+
+    /** moveTo: another category, '' to leave receipts uncategorised, undefined when no open receipt uses it. */
+    removeCategory(id, name, moveTo) {
+        return this.categoryRequest(id, '/remove', 'POST', moveTo === undefined ? { name } : { name, move_to: moveTo });
     }
 };
 

@@ -4,7 +4,7 @@ import { Router } from 'express';
 import type { Db } from '../db.js';
 import { all, newId, now, one } from '../db.js';
 import { membershipRole, requireAuth } from '../auth.js';
-import { ACCOUNT_TYPES, DEFAULT_BANK_CODE, DEFAULT_CAPEX_CODE, SEED_ACCOUNTS, suggestAccount, type AccountType } from '../accounting/coa.js';
+import { ACCOUNT_TYPES, ADDED_LATER, DEFAULT_BANK_CODE, DEFAULT_CAPEX_CODE, SEED_ACCOUNTS, suggestAccount, type AccountType } from '../accounting/coa.js';
 import { CAPEX, CLAIMABLE, MONTH } from './reports.js';
 import { expenseEntry, PostingError, reimbursementEntry, revenueEntry, type PostingRevenue, round2, trialBalance, type AccountRef, type JournalEntry, type PostingContext, type PostingExpense } from '../accounting/journal.js';
 import { journalWorkbook } from '../accounting/journal-xlsx.js';
@@ -52,6 +52,14 @@ export async function ensureChart(db: Db, orgId: string): Promise<void> {
     } else if (!taken.role && taken.type === a.type) {
       await db.query('UPDATE accounts SET role = $2 WHERE id = $1', [taken.id, a.role]);
     }
+  }
+  // Accounts added to the standard chart later (e.g. 6115 staff welfare) reach charts seeded before them
+  for (const a of SEED_ACCOUNTS.filter((x) => ADDED_LATER.includes(x.code))) {
+    await db.query(
+      `INSERT INTO accounts (id, organization_id, code, name, name_th, type, role, life_years, contra_code, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, '', NULL, NULL, $7) ON CONFLICT (organization_id, code) DO NOTHING`,
+      [newId(), orgId, a.code, a.name, a.name_th, a.type, now()],
+    );
   }
   await db.query(
     `INSERT INTO accounting_settings (organization_id, bank_code, capex_code, updated_at) VALUES ($1, $2, $3, $4)

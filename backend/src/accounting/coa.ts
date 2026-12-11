@@ -64,6 +64,8 @@ export const SEED_ACCOUNTS: SeedAccount[] = [
   { code: '5130', name: 'OTA & booking commission', name_th: 'ค่านายหน้าการจอง', type: 'expense', role: 'commission' },
   // 6 Operating expenses
   { code: '6110', name: 'Salaries & wages', name_th: 'เงินเดือนและค่าจ้าง', type: 'expense' },
+  // Food and drinks for staff (staff meals, drinking water, snacks): fully deductible welfare, not entertainment (ค่ารับรอง)
+  { code: '6115', name: 'Staff welfare (food & beverages)', name_th: 'ค่าสวัสดิการพนักงาน (ค่าอาหารและเครื่องดื่ม)', type: 'expense' },
   { code: '6120', name: 'Electricity', name_th: 'ค่าไฟฟ้า', type: 'expense' },
   { code: '6121', name: 'Water', name_th: 'ค่าน้ำประปา', type: 'expense' },
   { code: '6130', name: 'Repairs & maintenance', name_th: 'ค่าซ่อมแซมและบำรุงรักษา', type: 'expense' },
@@ -81,6 +83,12 @@ export const SEED_ACCOUNTS: SeedAccount[] = [
   { code: '6900', name: 'Other expenses', name_th: 'ค่าใช้จ่ายอื่น', type: 'expense' },
 ];
 
+/**
+ * Accounts added to the seed after properties already had a chart. They are added to an existing chart once,
+ * when the code is free (accounts are never deleted, only deactivated, so an owner's choice sticks).
+ */
+export const ADDED_LATER = ['6115'];
+
 /** Default accounts a new property posts to until the owner changes them. */
 export const DEFAULT_BANK_CODE = '1112';
 export const DEFAULT_CAPEX_CODE = '1230';
@@ -92,7 +100,9 @@ const SUGGESTIONS: [RegExp, string][] = [
   [/office|stationery|สำนักงาน|เครื่องเขียน/i, '6140'],
   [/transport|travel|fuel|petrol|taxi|grab|เดินทาง|น้ำมัน/i, '6150'],
   [/software|subscription|saas|ซอฟต์แวร์/i, '6160'],
-  [/meal|food|entertain|อาหาร|รับรอง/i, '6170'],
+  // Entertaining guests/clients first, then everything else about food and drink → staff welfare
+  [/entertain|client|business meal|รับรอง|เลี้ยงลูกค้า/i, '6170'],
+  [/welfare|staff|employee|สวัสดิการ|พนักงาน|meal|food|beverage|drink|snack|อาหาร|เครื่องดื่ม|ขนม/i, '6115'],
   [/water|ประปา/i, '6121'],
   [/utilit|electric|ไฟฟ้า/i, '6120'],
   [/repair|maint|ซ่อม/i, '6130'],

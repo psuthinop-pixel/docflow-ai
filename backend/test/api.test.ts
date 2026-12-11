@@ -785,3 +785,116 @@ test('phase E: revenue lines, CSV import, posting, lock, P&L pack with KPIs, cha
   const log = (await call('GET', `/accounting/audit?organization_id=${org._id}&month=2026-11`, a)).body as { action: string; entity: string }[];
   assert.ok(log.some((x) => x.entity === 'revenue' && x.action === 'import'));
 });
+
+test('categories: usage, rename keeps the account, merge, remove with move, closed months untouched, roles, audit', async () => {
+  const a = await login('a@test.com');
+  const c = await login('c@test.com');
+  const org = (await call('POST', '/organizations', a, { organization_name: 'Cat Hotel', categories: ['Meals', 'Office Supplies', 'Transport', 'Software'] })).body;
+  const cId = (await db.query('SELECT id FROM users WHERE email = $1', ['c@test.com'])).rows[0].id as string;
+  await db.query('INSERT INTO memberships (user_id, organization_id, role) VALUES ($1, $2, $3)', [cId, org._id, 'member']);
+  const base = `/organizations/${org._id}/categories`;
+  const add = (category: string, date: string, status = 'confirmed') =>
+    call('POST', '/expenses', a, { organization_id: org._id, category, date, status, total: 100, payment_source: 'company' });
+  const catOf = async () => Object.fromEntries((await call('GET', `/expenses?organization_id=${org._id}`, a)).body
+    .map((e: { date: string; category: string }) => [e.date.slice(0, 10), e.category]));
+
+  // October: closed with Meals mapped to 6140. November: open.
+  await call('PUT', '/accounting/mapping', a, { organization_id: org._id, mappings: [
+    { category: 'Meals', account_code: '6140' }, { category: 'Office Supplies', account_code: '6140' },
+    { category: 'Transport', account_code: '6140' }, { category: 'Software', account_code: '6140' }] });
+  await add('Meals', '2026-10-03');
+  assert.equal((await call('POST', '/accounting/periods/close', a, { organization_id: org._id, month: '2026-10' })).status, 200);
+  await add('Meals', '2026-11-03');
+  await add('Meals', '2026-11-04', 'draft');
+  await add('Transport', '2026-11-05');
+  await add('Old label', '2026-11-06'); // on a receipt but not in the list
+  await add('', '2026-11-07');
+
+  // Usage: members can read; names only on receipts are listed as not in the list
+  const u = (await call('GET', base, c)).body;
+  const meals = u.categories.find((x: { name: string }) => x.name === 'Meals');
+  assert.deepEqual([meals.count, meals.open_count, meals.closed_count, meals.account_code], [3, 2, 1, '6140']);
+  assert.equal(u.categories.find((x: { name: string }) => x.name === 'Old label').in_list, false);
+  assert.equal(u.uncategorised.count, 1);
+
+  // Members can't change categories
+  assert.equal((await call('POST', `${base}/rename`, c, { from: 'Meals', to: 'Food' })).status, 403);
+
+  // Rename: open-month receipts follow, closed month keeps the old name, account carried over and kept for October
+  const ren = await call('POST', `${base}/rename`, a, { from: 'Meals', to: 'Food & Beverage' });
+  assert.equal(ren.status, 200);
+  assert.deepEqual([ren.body.merged, ren.body.moved, ren.body.kept_in_closed_months], [false, 2, 1]);
+  assert.deepEqual(ren.body.categories, ['Food & Beverage', 'Office Supplies', 'Transport', 'Software']); // same position
+  let cats = await catOf();
+  assert.equal(cats['2026-11-03'], 'Food & Beverage');
+  assert.equal(cats['2026-11-04'], 'Food & Beverage'); // drafts too
+  assert.equal(cats['2026-10-03'], 'Meals');           // closed month untouched
+  const mapping = async () => Object.fromEntries((await db.query('SELECT category, account_code FROM category_accounts WHERE organization_id = $1', [org._id])).rows
+    .map((x: { category: string; account_code: string }) => [x.category, x.account_code]));
+  assert.equal((await mapping())['Food & Beverage'], '6140');
+  assert.equal((await mapping())['Meals'], '6140'); // still used in October
+
+  // Case-only rename is a rename, not a merge
+  const cs = await call('POST', `${base}/rename`, a, { from: 'Software', to: 'software' });
+  assert.equal(cs.body.merged, false);
+  assert.ok(cs.body.categories.includes('software'));
+
+  // Merge Transport into Office Supplies (case-insensitive match)
+  await call('PUT', '/accounting/mapping', a, { organization_id: org._id, mappings: [{ category: 'Transport', account_code: '6150' }] });
+  const mg = await call('POST', `${base}/rename`, a, { from: 'Transport', to: 'office supplies' });
+  assert.deepEqual([mg.body.merged, mg.body.name, mg.body.moved], [true, 'Office Supplies', 1]);
+  assert.deepEqual(mg.body.account, { from: '6150', to: '6140' }); // receipts now post to the target's account
+  assert.ok(!mg.body.categories.includes('Transport'));
+  assert.equal((await mapping())['Transport'], undefined); // unused anywhere → mapping removed
+  assert.equal((await catOf())['2026-11-05'], 'Office Supplies');
+
+  // A name only found on receipts can be brought into the list by renaming it
+  const old = await call('POST', `${base}/rename`, a, { from: 'Old label', to: 'Repairs' });
+  assert.equal(old.body.moved, 1);
+  assert.ok(old.body.categories.includes('Repairs'));
+
+  // Remove: refused while receipts use it unless told where they go
+  const refuse = await call('POST', `${base}/remove`, a, { name: 'Repairs' });
+  assert.equal(refuse.status, 409);
+  assert.equal(refuse.body.count, 1);
+  assert.equal((await call('POST', `${base}/remove`, a, { name: 'Repairs', move_to: 'Nope' })).status, 400);
+  assert.equal((await call('POST', `${base}/remove`, a, { name: 'Repairs', move_to: 'Repairs' })).status, 400);
+  const rm = await call('POST', `${base}/remove`, a, { name: 'Repairs', move_to: '' }); // leave uncategorised
+  assert.equal(rm.body.moved, 1);
+  assert.equal((await catOf())['2026-11-06'], '');
+  const rm2 = await call('POST', `${base}/remove`, a, { name: 'Food & Beverage', move_to: 'Office Supplies' });
+  assert.equal(rm2.body.moved, 2);
+  assert.deepEqual(rm2.body.categories, ['Office Supplies', 'software']);
+  // An unused category goes without a move_to
+  assert.equal((await call('POST', `${base}/remove`, a, { name: 'software' })).status, 200);
+  assert.equal((await call('POST', `${base}/remove`, a, { name: 'Ghost' })).status, 404);
+
+  // October still says Meals; the audit log has every step
+  assert.equal((await catOf())['2026-10-03'], 'Meals');
+  const log = (await db.query(`SELECT action FROM audit_log WHERE organization_id = $1 AND entity = 'category' ORDER BY created_at`, [org._id])).rows.map((x: { action: string }) => x.action);
+  assert.deepEqual(log, ['rename', 'rename', 'merge', 'rename', 'remove', 'remove', 'remove']);
+});
+
+test('staff welfare: food & beverage categories suggest 6115, entertainment stays 6170, older charts get 6115', async () => {
+  const { suggestAccount } = await import('../src/accounting/coa.js');
+  for (const c of ['Meals', 'Food & Beverage', 'Staff meals', 'Drinking water & snacks', 'ค่าอาหารและเครื่องดื่ม', 'สวัสดิการพนักงาน']) {
+    assert.equal(suggestAccount(c), '6115', c);
+  }
+  for (const c of ['Client entertainment', 'ค่ารับรอง', 'Business meals']) assert.equal(suggestAccount(c), '6170', c);
+
+  const a = await login('a@test.com');
+  const org = (await call('POST', '/organizations', a, { organization_name: 'Welfare Hotel', categories: ['Meals'] })).body;
+  const q = `organization_id=${org._id}`;
+  const welfare = (await call('GET', `/accounting/accounts?${q}`, a)).body.find((x: { code: string }) => x.code === '6115');
+  assert.equal(welfare.name_th, 'ค่าสวัสดิการพนักงาน (ค่าอาหารและเครื่องดื่ม)');
+  const map = (await call('GET', `/accounting/mapping?${q}`, a)).body;
+  const meals = map.categories.find((x: { category: string }) => x.category === 'Meals');
+  assert.deepEqual([meals.suggested_code, meals.account_code], ['6115', null]); // suggested, never saved on its own
+
+  // A chart seeded before 6115 existed gets it; a saved Meals → 6170 mapping is left alone
+  await call('PUT', '/accounting/mapping', a, { organization_id: org._id, mappings: [{ category: 'Meals', account_code: '6170' }] });
+  await db.query(`DELETE FROM accounts WHERE organization_id = $1 AND code = '6115'`, [org._id]);
+  const again = (await call('GET', `/accounting/accounts?${q}`, a)).body;
+  assert.ok(again.some((x: { code: string }) => x.code === '6115'));
+  assert.equal((await call('GET', `/accounting/mapping?${q}`, a)).body.categories.find((x: { category: string }) => x.category === 'Meals').account_code, '6170');
+});

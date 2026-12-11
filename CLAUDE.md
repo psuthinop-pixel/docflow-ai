@@ -27,6 +27,10 @@ properties. Owner/operator is the user; the accountant consumes the exports.
   Files on no expense are deleted only by an owner, only when older than 7+ days (`/receipts/unlinked`), and audited.
   Stored files must stay ≤ 4.2 MB (Vercel's 4.5 MB request/response cap): photos over 2 MB are shrunk in the browser
   (`services/images.js`) and again on the server (`backend/src/images.ts`, same targets); oversize PDFs get 413.
+- Categories (Settings → Categories): rename/merge/remove also move the receipts that use the category and carry its
+  account mapping; receipts in closed months keep the old name (`/organizations/:id/categories`).
+- Food & drink for staff is staff welfare (6115 ค่าสวัสดิการพนักงาน), not entertainment (6170 ค่ารับรอง); category
+  suggestions follow that, entertainment/client names still suggest 6170. Suggestions are never saved on their own.
 - `payment_source`: 'company' (direct transfer) or 'advance' (สำรองจ่าย). `reimbursed_at` is owner/admin only.
 - Dates are Western year (dd/mm/yyyy) in exports; seller branch stored as the 5-digit RD code.
 - Approval and FX rates are owner/admin only. Closing a month: owner/admin; reopening: owner only, with a reason.
