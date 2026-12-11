@@ -5,7 +5,7 @@ import type { Db } from '../db.js';
 import { all, newId, now, one } from '../db.js';
 import { membershipRole, requireAuth } from '../auth.js';
 import { ACCOUNT_TYPES, ADDED_LATER, DEFAULT_BANK_CODE, DEFAULT_CAPEX_CODE, SEED_ACCOUNTS, suggestAccount, type AccountType } from '../accounting/coa.js';
-import { CAPEX, CLAIMABLE, MONTH } from './reports.js';
+import { CAPEX, CLAIMABLE, ENTERTAINMENT_NAME, MONTH } from './reports.js';
 import { expenseEntry, PostingError, reimbursementEntry, revenueEntry, type PostingRevenue, round2, trialBalance, type AccountRef, type JournalEntry, type PostingContext, type PostingExpense } from '../accounting/journal.js';
 import { journalWorkbook } from '../accounting/journal-xlsx.js';
 import { audit } from '../accounting/periods.js';
@@ -43,13 +43,13 @@ export async function ensureChart(db: Db, orgId: string): Promise<void> {
   // Charts seeded before a role existed get that role's account added (or tagged on the seed code, if unused)
   const roles = await all<{ role: string }>(db, `SELECT DISTINCT role FROM accounts WHERE organization_id = $1 AND role <> ''`, [orgId]);
   for (const a of SEED_ACCOUNTS.filter((x) => x.role && !roles.some((r) => r.role === x.role))) {
-    const taken = await one<{ id: string; role: string; type: string }>(db, 'SELECT id, role, type FROM accounts WHERE organization_id = $1 AND code = $2', [orgId, a.code]);
+    const taken = await one<{ id: string; role: string; type: string; name: string; name_th: string }>(db, 'SELECT id, role, type, name, name_th FROM accounts WHERE organization_id = $1 AND code = $2', [orgId, a.code]);
     if (!taken) {
       await db.query(
         `INSERT INTO accounts (id, organization_id, code, name, name_th, type, role, life_years, contra_code, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
         [newId(), orgId, a.code, a.name, a.name_th, a.type, a.role, a.life_years ?? null, a.contra_code ?? null, now()],
       );
-    } else if (!taken.role && taken.type === a.type) {
+    } else if (!taken.role && taken.type === a.type && (a.role !== 'entertainment' || ENTERTAINMENT_NAME.test(`${taken.name} ${taken.name_th}`))) {
       await db.query('UPDATE accounts SET role = $2 WHERE id = $1', [taken.id, a.role]);
     }
   }

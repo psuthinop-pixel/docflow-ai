@@ -264,10 +264,10 @@ window.ReceiptsPage = {
           ${[['', '— not set —'], ['service', 'Service (ภ.พ.36 applies)'], ['goods', 'Goods (VAT at customs)']].map(([v, l]) => `<option value="${v}" ${v === (r.supply_type || '') ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
       </div>
-      <div class="ocr-field" title="Auto: fuel VAT is not claimable (passenger cars). Choose Claimable for pickup/van/truck fuel.">
+      <div class="ocr-field" title="Auto: VAT on fuel (passenger cars) and on entertainment (ค่ารับรอง) is not claimable. Choose Claimable for pickup/van/truck fuel, or for a meal that is really staff welfare.">
         <div class="ocr-field-label">✅ Input VAT claim</div>
         <select class="ocr-field-input" data-field="vat_claim">
-          ${[['', 'Auto (fuel = not claimable)'], ['yes', 'Claimable (e.g. pickup / van fuel)'], ['no', 'Not claimable']].map(([v, l]) => `<option value="${v}" ${v === (r.vat_claim || '') ? 'selected' : ''}>${l}</option>`).join('')}
+          ${[['', 'Auto (fuel, entertainment = not claimable)'], ['yes', 'Claimable (e.g. pickup / van fuel)'], ['no', 'Not claimable']].map(([v, l]) => `<option value="${v}" ${v === (r.vat_claim || '') ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
       </div>
       <div class="ocr-field" title="Company account: paid by direct transfer. Employee advance: someone paid out of pocket and must be reimbursed.">

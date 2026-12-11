@@ -7,7 +7,7 @@ const MONEY = '#,##0.00';
 const PCT = '0.0"%"';
 const HEADER_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
 const REASONS: Record<string, string> = {
-  fuel: 'Fuel (passenger car): VAT kept in cost', excluded: 'Marked not claimable', missing_tax_id: 'No 13-digit seller tax ID',
+  fuel: 'Fuel (passenger car): VAT kept in cost', entertainment: 'Entertainment (ค่ารับรอง): VAT kept in cost', excluded: 'Marked not claimable', missing_tax_id: 'No 13-digit seller tax ID',
 };
 
 function sheet(book: ExcelJS.Workbook, name: string, title: string, sub: string, labels: string[], widths: number[]) {

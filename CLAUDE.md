@@ -19,6 +19,9 @@ properties. Owner/operator is the user; the accountant consumes the exports.
 ## Business rules the owner has decided (don't change silently)
 - Fuel VAT is not claimable by default; it stays in spend. Per-receipt `vat_claim` override ('yes' for
   pickup/van fuel, 'no' to exclude anything).
+- Entertainment (ค่ารับรอง) VAT is not claimable by default (s.82/5(6)); it stays in cost. Entertainment = category
+  saved-mapped to the account with role 'entertainment' (6170), or unmapped and named like entertainment. Months
+  already closed keep the earlier treatment (VAT reports of filed months never change). `vat_claim = 'yes'` overrides.
 - Capex: category Asset (or `capex = 'yes'`) is reported apart from operating spend; its VAT stays claimable.
 - Files: `expenses.receipt_id` is the main file (the tax invoice that was read; reports and duplicate checks use it).
   Supporting files (payment slip, quotation, delivery note, contract, other) live in `expense_attachments`, max 10,

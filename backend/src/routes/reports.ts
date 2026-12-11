@@ -15,10 +15,20 @@ import { membershipRole, requireAuth } from '../auth.js';
  *   excluding fuel unless vat_claim = 'yes' (pickup/van fuel), and never when vat_claim = 'no'.
  *   Fuel VAT is not claimable as input tax (Revenue Code s.82/5), but fuel still counts
  *   as spend (a deductible expense). Fuel = category or vendor name matching FUEL below.
+ * - Entertainment (ค่ารับรอง) VAT is not claimable either (s.82/5(6)) unless vat_claim = 'yes'. Entertainment =
+ *   the category's saved mapping is the account with role 'entertainment' (6170), or the category has no saved
+ *   mapping and is named like entertainment. Months already closed keep the rule they were filed under
+ *   (entertainment VAT counted as claimable), so a filed month's VAT report never changes.
  */
 export const MONTH = `substr(COALESCE(NULLIF(e.date, ''), e.created_at), 1, 7)`;
 export const FUEL = `(e.category ~* '(fuel|petrol|gasoline|diesel|น้ำมัน)' OR e.vendor_name ~* '(ปั๊ม|ปตท|บางจาก|เชลล์|เอสโซ่|คาลเท็กซ์|\\mPTT\\M|bangchak|\\mshell\\M|esso|caltex|\\mPT station|petrol|gas station)')`;
-export const CLAIMABLE = `(e.currency = 'THB' AND e.status IN ('confirmed', 'approved') AND e.tax_amount > 0 AND e.vendor_taxid ~ '^[0-9]{13}$' AND e.vat_claim <> 'no' AND (e.vat_claim = 'yes' OR NOT ${FUEL}))`;
+export const ENTERTAINMENT_NAME = /entertain|client|business meal|รับรอง|เลี้ยงลูกค้า/i;
+export const ENTERTAINMENT = `(NOT EXISTS (SELECT 1 FROM periods p WHERE p.organization_id = e.organization_id AND p.status = 'closed' AND p.month = ${MONTH})
+  AND (EXISTS (SELECT 1 FROM category_accounts ca JOIN accounts a ON a.organization_id = ca.organization_id AND a.code = ca.account_code
+               WHERE ca.organization_id = e.organization_id AND ca.category = e.category AND a.role = 'entertainment')
+       OR (e.category ~* '(entertain|client|business meal|รับรอง|เลี้ยงลูกค้า)'
+           AND NOT EXISTS (SELECT 1 FROM category_accounts ca WHERE ca.organization_id = e.organization_id AND ca.category = e.category))))`;
+export const CLAIMABLE = `(e.currency = 'THB' AND e.status IN ('confirmed', 'approved') AND e.tax_amount > 0 AND e.vendor_taxid ~ '^[0-9]{13}$' AND e.vat_claim <> 'no' AND (e.vat_claim = 'yes' OR (NOT ${FUEL} AND NOT ${ENTERTAINMENT})))`;
 export const CAPEX = `(e.capex = 'yes' OR (e.capex = '' AND e.category ~* '^\\s*(assets?|capex|fixed assets?|ทรัพย์สิน|สินทรัพย์)\\s*$'))`;
 const MAX_MONTHS = 36;
 const PP36_RATE = 0.07;
@@ -95,7 +105,8 @@ export function reportsRouter(db: Db): Router {
       // VAT that is on a receipt but not (yet) claimable, and why
       all<Row>(
         db,
-        `SELECT CASE WHEN e.vat_claim = 'no' THEN 'excluded' WHEN ${FUEL} AND e.vat_claim <> 'yes' THEN 'fuel' WHEN e.status = 'draft' THEN 'not_reviewed' ELSE 'missing_tax_id' END AS reason,
+        `SELECT CASE WHEN e.vat_claim = 'no' THEN 'excluded' WHEN ${FUEL} AND e.vat_claim <> 'yes' THEN 'fuel'
+                     WHEN ${ENTERTAINMENT} AND e.vat_claim <> 'yes' THEN 'entertainment' WHEN e.status = 'draft' THEN 'not_reviewed' ELSE 'missing_tax_id' END AS reason,
                 COUNT(*)::int AS count, SUM(e.tax_amount) AS vat
          ${base} AND ${MONTH} BETWEEN $3 AND $4 AND e.currency = 'THB' AND e.tax_amount > 0 AND NOT ${CLAIMABLE}
          GROUP BY 1`,
@@ -137,7 +148,7 @@ export function reportsRouter(db: Db): Router {
     const rows = await all<Row>(
       db,
       `SELECT e.id, e.date, e.invoice_number, e.vendor_name, e.vendor_taxid, e.vendor_branch, e.subtotal, e.tax_amount, e.total,
-              e.status, e.receipt_id, ${CLAIMABLE} AS claimable, ${FUEL} AND e.vat_claim = '' AS fuel, e.vat_claim = 'no' AS excluded
+              e.status, e.receipt_id, ${CLAIMABLE} AS claimable, ${FUEL} AND e.vat_claim = '' AS fuel, NOT (${FUEL}) AND ${ENTERTAINMENT} AND e.vat_claim = '' AS entertainment, e.vat_claim = 'no' AS excluded
        FROM expenses e
        WHERE e.organization_id = $1 AND e.status <> 'disabled' AND e.currency = 'THB' AND e.tax_amount > 0 AND ${MONTH} = $2
        ORDER BY e.date NULLS LAST, e.invoice_number`,

@@ -7,7 +7,7 @@ import { commentaryEnabled, generateCommentary, packHash, type CommentaryResult 
 import { mmaWorkbook } from '../accounting/mma-xlsx.js';
 import type { JournalEntry } from '../accounting/journal.js';
 import { audit } from '../accounting/periods.js';
-import { CAPEX, CLAIMABLE, FUEL, MONTH } from './reports.js';
+import { CAPEX, CLAIMABLE, ENTERTAINMENT, FUEL, MONTH } from './reports.js';
 
 const POSTED = `e.status IN ('confirmed', 'approved')`;
 const isMonth = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
@@ -43,7 +43,8 @@ export function mountMma(r: Router, db: Db, deps: {
            AND (e.reimbursed_at IS NULL OR substr(e.reimbursed_at, 1, 7) > $2)
          GROUP BY 1 ORDER BY 3 DESC`, args),
       all<Record<string, any>>(db,
-        `SELECT CASE WHEN e.vat_claim = 'no' THEN 'excluded' WHEN ${FUEL} AND e.vat_claim <> 'yes' THEN 'fuel' ELSE 'missing_tax_id' END AS reason,
+        `SELECT CASE WHEN e.vat_claim = 'no' THEN 'excluded' WHEN ${FUEL} AND e.vat_claim <> 'yes' THEN 'fuel'
+                     WHEN ${ENTERTAINMENT} AND e.vat_claim <> 'yes' THEN 'entertainment' ELSE 'missing_tax_id' END AS reason,
                 COUNT(*)::int AS count, SUM(e.tax_amount) AS vat
          FROM expenses e WHERE e.organization_id = $1 AND ${POSTED} AND ${MONTH} = $2 AND e.currency = 'THB' AND e.tax_amount > 0 AND NOT ${CLAIMABLE}
          GROUP BY 1 ORDER BY 3 DESC`, args),
