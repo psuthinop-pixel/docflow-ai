@@ -106,6 +106,7 @@ From the dashboard UX review of 30 Oct 2026. Items are ordered by priority; each
 - Tests: branch parsing including the buyer-block trap, API validation, and both workbooks read back cell by cell. 23/23 pass.
 
 ## Still open
+- [ ] One file per expense today (edit form: attach / replace / remove). Multiple attachments (tax invoice + transfer slip) need a link table; replaced files stay stored, unlinked, for the audit trail.
 - [ ] "Is a full tax invoice" isn't stored on expenses yet (`is_tax_invoice` is only detected at OCR time). Store it and require it for "claimable".
 - [ ] **Email delivery for invites** (Resend, SES or similar) instead of copy-paste. This would also allow a self-service "forgot password", which today needs `npm run seed` on the server.
 - [ ] Adding someone reveals whether an email already has a DocFlow account. This is acceptable for a small team tool, but worth revisiting before outside users sign up.

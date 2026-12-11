@@ -128,3 +128,52 @@ test('field accuracy on fixtures ≥ 90%', { timeout: 300_000 }, async () => {
   const r = await measure('tesseract');
   assert.ok(r.accuracy >= 0.9, `accuracy ${r.accuracy}: ${r.misses.join('; ')}`);
 });
+
+test('attachment: attach-only upload, replace, remove, closed month locked', { timeout: 60_000 }, async () => {
+  const owner = await login('owner@test.com');
+  const org = (await call('POST', '/organizations', owner, { organization_name: 'Attach Co' })).body;
+  const exp = (await call('POST', '/expenses', owner, {
+    organization_id: org._id, vendor_name: 'No file yet', total: 500, date: '2026-11-03', status: 'confirmed',
+  })).body;
+  assert.equal(exp.receipt_id, null);
+
+  // extract=0 stores the file without OCR: no fields, engine 'none'
+  const fd = form(org._id, 'thai-tax-invoice.png', 'image/png');
+  fd.append('extract', '0');
+  const up = await call('POST', '/receipts', owner, fd);
+  assert.equal(up.status, 201);
+  assert.equal(up.body.receipt.engine, 'none');
+  assert.equal(up.body.receipt.ocr_text, '');
+  assert.deepEqual(up.body.fields, {});
+  assert.equal(up.body.receipt.filename, 'thai-tax-invoice.png');
+
+  // Attach, then replace with another file, then remove
+  const attached = await call('PUT', `/expenses/${exp._id}`, owner, { receipt_id: up.body.receipt._id });
+  assert.equal(attached.status, 200);
+  assert.equal(attached.body.receipt_id, up.body.receipt._id);
+  assert.equal(attached.body.total, 500); // fields untouched
+
+  // The same file again is reported as already on an expense
+  const fd2 = form(org._id, 'thai-tax-invoice.png', 'image/png');
+  fd2.append('extract', '0');
+  assert.equal((await call('POST', '/receipts', owner, fd2)).body.duplicates[0].id, exp._id);
+
+  const fd3 = form(org._id, 'english-retail.png', 'image/png');
+  fd3.append('extract', '0');
+  const other = (await call('POST', '/receipts', owner, fd3)).body.receipt;
+  assert.equal((await call('PUT', `/expenses/${exp._id}`, owner, { receipt_id: other._id })).body.receipt_id, other._id);
+  assert.equal((await call('PUT', `/expenses/${exp._id}`, owner, { receipt_id: null })).body.receipt_id, null);
+
+  // Another organization's file can't be attached
+  const org2 = (await call('POST', '/organizations', owner, { organization_name: 'Other Co' })).body;
+  const fd4 = form(org2._id, 'english-retail.png', 'image/png');
+  fd4.append('extract', '0');
+  const foreign = (await call('POST', '/receipts', owner, fd4)).body.receipt;
+  assert.equal((await call('PUT', `/expenses/${exp._id}`, owner, { receipt_id: foreign._id })).status, 400);
+
+  // Closed month: the attachment is part of the locked record (disabled so the month has nothing to post)
+  await call('PUT', `/expenses/${exp._id}`, owner, { status: 'disabled' });
+  const closed = await call('POST', '/accounting/periods/close', owner, { organization_id: org._id, month: '2026-11' });
+  assert.equal(closed.status, 200, JSON.stringify(closed.body));
+  assert.equal((await call('PUT', `/expenses/${exp._id}`, owner, { receipt_id: other._id })).status, 423);
+});

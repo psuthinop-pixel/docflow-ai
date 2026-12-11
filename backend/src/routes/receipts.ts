@@ -39,7 +39,11 @@ export function receiptsRouter(db: Db, opts: ReceiptOptions): Router {
       [userId, id],
     );
 
-  /** Upload a receipt, extract fields, and report likely duplicates. Does not create an expense. */
+  /**
+   * Upload a receipt, extract fields, and report likely duplicates. Does not create an expense.
+   * extract=0 stores the file only (attaching or replacing the file on an expense already entered):
+   * no OCR call, no fields.
+   */
   r.post('/', upload.single('file'), async (req, res, next) => {
     try {
       const orgId = String(req.body?.organization_id ?? '');
@@ -49,7 +53,10 @@ export function receiptsRouter(db: Db, opts: ReceiptOptions): Router {
       if (!file) return res.status(400).json({ detail: 'file is required (JPEG, PNG, WebP or PDF)' });
 
       const org = (await one<{ categories: string; organization_name: string }>(db, 'SELECT categories, organization_name FROM organizations WHERE id = $1', [orgId]))!;
-      const extraction = await extractReceipt(file.buffer, file.mimetype, JSON.parse(org.categories), opts.ocrEngine, org.organization_name);
+      const attachOnly = ['0', 'false'].includes(String(req.body?.extract ?? ''));
+      const extraction = attachOnly
+        ? { engine: 'none', confidence: null, text: '', fields: {} as Record<string, unknown>, warnings: [] as string[] }
+        : await extractReceipt(file.buffer, file.mimetype, JSON.parse(org.categories), opts.ocrEngine, org.organization_name);
 
       const id = newId();
       const sha256 = createHash('sha256').update(file.buffer).digest('hex');
@@ -63,7 +70,17 @@ export function receiptsRouter(db: Db, opts: ReceiptOptions): Router {
         ],
       );
 
-      const f = extraction.fields;
+      if (attachOnly) {
+        // Same file already on another expense of this organization: let the person decide.
+        const duplicates = await all(
+          db,
+          `SELECT e.id, e.vendor_name, e.invoice_number, e.total, e.date FROM expenses e
+           JOIN receipts r ON r.id = e.receipt_id WHERE e.organization_id = $1 AND r.sha256 = $2`,
+          [orgId, sha256],
+        );
+        return res.status(201).json({ receipt: toApi((await findOwned(id, req.user!.id))!), fields: {}, warnings: [], duplicates });
+      }
+      const f = extraction.fields as Awaited<ReturnType<typeof extractReceipt>>['fields'];
       // Vendor memory: what a person confirmed on this seller's recent receipts pre-fills this one.
       const warnings = [...extraction.warnings];
       const memory = await vendorMemory(db, orgId, { taxid: f.vendor_taxid, name: f.vendor_name });

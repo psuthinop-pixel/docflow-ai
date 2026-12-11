@@ -4,14 +4,16 @@ window.ReceiptApi = {
      * Upload a receipt file and get extracted fields
      * @param {string} organizationId
      * @param {File} file - JPEG, PNG, WebP or PDF
+     * @param {Object} [opts] - { extract: false } stores the file only (no OCR), to attach to an existing expense
      * @returns {Promise<Object>} { receipt, fields, warnings, duplicates }
      */
-    async upload(organizationId, file) {
+    async upload(organizationId, file, { extract = true } = {}) {
         const token = localStorage.getItem('docflow-auth');
         if (!token) throw new Error('No auth token found');
 
         const form = new FormData();
         form.append('organization_id', organizationId);
+        if (!extract) form.append('extract', '0');
         form.append('file', file);
 
         const response = await fetch(`${window.docflow_url}/receipts`, {
@@ -27,6 +29,20 @@ window.ReceiptApi = {
             throw new Error(error.detail || 'Upload failed');
         }
 
+        return await response.json();
+    },
+
+    /**
+     * File details (name, type, size) without the bytes
+     * @param {string} receiptId
+     */
+    async info(receiptId) {
+        const token = localStorage.getItem('docflow-auth');
+        if (!token) throw new Error('No auth token found');
+        const response = await fetch(`${window.docflow_url}/receipts/${receiptId}`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!response.ok) throw new Error('Failed to load receipt details');
         return await response.json();
     },
 
