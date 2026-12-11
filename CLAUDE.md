@@ -23,6 +23,8 @@ properties. Owner/operator is the user; the accountant consumes the exports.
 - Files: `expenses.receipt_id` is the main file (the tax invoice that was read; reports and duplicate checks use it).
   Supporting files (payment slip, quotation, delivery note, contract, other) live in `expense_attachments`, max 10,
   saved as a whole list via `attachments` on POST/PUT `/expenses`; changing them in a closed month is locked like any edit.
+  The month zip for the accountant is built in the browser from `GET /expenses/files` (Vercel caps responses at 4.5 MB).
+  Files on no expense are deleted only by an owner, only when older than 7+ days (`/receipts/unlinked`), and audited.
 - `payment_source`: 'company' (direct transfer) or 'advance' (สำรองจ่าย). `reimbursed_at` is owner/admin only.
 - Dates are Western year (dd/mm/yyyy) in exports; seller branch stored as the 5-digit RD code.
 - Approval and FX rates are owner/admin only. Closing a month: owner/admin; reopening: owner only, with a reason.

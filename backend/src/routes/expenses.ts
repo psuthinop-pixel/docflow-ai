@@ -4,6 +4,7 @@ import { all, newId, now, one } from '../db.js';
 import { membershipRole, requireAuth } from '../auth.js';
 import { normalizeBranch } from '../extract/parse.js';
 import { audit, changedFields, lockProblem, monthOf } from '../accounting/periods.js';
+import { MONTH } from './reports.js';
 
 const STATUSES = ['draft', 'confirmed', 'approved', 'disabled'];
 const APPROVERS = ['owner', 'admin'];
@@ -288,6 +289,41 @@ export function expensesRouter(db: Db): Router {
       [req.user!.id],
     );
     res.json(await withAttachments(rows));
+  });
+
+  /**
+   * One property's files for one month, for the accountant's zip (built in the browser: a Vercel response
+   * is capped at 4.5 MB). Every record except disabled ones, in date order, with its main and supporting files.
+   */
+  r.get('/files', async (req, res) => {
+    const orgId = String(req.query.organization_id ?? '');
+    const month = String(req.query.month ?? '');
+    if (!orgId) return res.status(400).json({ detail: 'organization_id is required' });
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return res.status(400).json({ detail: 'month must be YYYY-MM' });
+    if (!(await membershipRole(db, req.user!.id, orgId))) return res.status(403).json({ detail: 'Not a member of this organization' });
+    const rows = await all<ExpenseRow & { main_filename: string | null; main_mime: string | null; main_size: number | null }>(
+      db,
+      `SELECT e.id, e.date, e.created_at, e.vendor_name, e.vendor_taxid, e.invoice_number, e.total, e.tax_amount, e.currency,
+              e.total_thb, e.category, e.status, e.receipt_id, r.filename AS main_filename, r.mime AS main_mime, r.size AS main_size
+       FROM expenses e LEFT JOIN receipts r ON r.id = e.receipt_id
+       WHERE e.organization_id = $1 AND e.status <> 'disabled' AND ${MONTH} = $2
+       ORDER BY ${MONTH}, COALESCE(NULLIF(e.date, ''), e.created_at), e.created_at`,
+      [orgId, month],
+    );
+    const extras = await attachmentsOf(rows.map((e) => e.id));
+    const org = await one<{ organization_name: string }>(db, 'SELECT organization_name FROM organizations WHERE id = $1', [orgId]);
+    res.json({
+      organization_name: org?.organization_name ?? '',
+      month,
+      expenses: rows.map(({ main_filename, main_mime, main_size, ...e }) => ({
+        ...e,
+        _id: e.id,
+        files: [
+          ...(e.receipt_id ? [{ receipt_id: e.receipt_id, label: 'main', filename: main_filename, mime: main_mime, size: main_size }] : []),
+          ...(extras.get(e.id) ?? []),
+        ],
+      })),
+    });
   });
 
   r.post('/', async (req, res) => {

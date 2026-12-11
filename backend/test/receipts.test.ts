@@ -255,3 +255,52 @@ test('multiple attachments: supporting files with labels, order, checks, audit, 
   assert.equal((await call('DELETE', `/expenses/${e2._id}`, owner)).status, 204);
   assert.equal((await db.query('SELECT 1 FROM expense_attachments WHERE expense_id = $1', [e2._id])).rows.length, 0);
 });
+
+test('month files manifest and unlinked-file cleanup', { timeout: 60_000 }, async () => {
+  const owner = await login('owner@test.com');
+  const member = await login('member@test.com');
+  const org = (await call('POST', '/organizations', owner, { organization_name: 'Files Co' })).body;
+  const memberId = (await one<{ id: string }>(db, "SELECT id FROM users WHERE email = 'member@test.com'"))!.id;
+  await db.query('INSERT INTO memberships (user_id, organization_id, role) VALUES ($1, $2, $3)', [memberId, org._id, 'admin']);
+  const store = async (file: string) => {
+    const fd = form(org._id, file, 'image/png');
+    fd.append('extract', '0');
+    return (await call('POST', '/receipts', owner, fd)).body.receipt._id as string;
+  };
+  const inv = await store('thai-tax-invoice.png');
+  const slip = await store('english-retail.png');
+  const orphan = await store('short-be-year.png');
+  const add = (body: object) => call('POST', '/expenses', owner, { organization_id: org._id, status: 'confirmed', ...body });
+  await add({ vendor_name: 'B second', total: 200, date: '2026-10-20', receipt_id: inv, attachments: [{ receipt_id: slip, label: 'payment_slip' }] });
+  await add({ vendor_name: 'A first', total: 100, date: '2026-10-02' });                 // no file
+  await add({ vendor_name: 'Off', total: 1, date: '2026-10-05', status: 'disabled' });   // left out
+  await add({ vendor_name: 'Nov', total: 1, date: '2026-11-01' });                        // other month
+
+  const m = await call('GET', `/expenses/files?organization_id=${org._id}&month=2026-10`, member);
+  assert.equal(m.status, 200);
+  assert.equal(m.body.organization_name, 'Files Co');
+  assert.deepEqual(m.body.expenses.map((e: { vendor_name: string }) => e.vendor_name), ['A first', 'B second']);
+  assert.deepEqual(m.body.expenses[0].files, []);
+  assert.deepEqual(m.body.expenses[1].files.map((f: { label: string; filename: string }) => `${f.label}:${f.filename}`),
+    ['main:thai-tax-invoice.png', 'payment_slip:english-retail.png']);
+  assert.equal((await call('GET', `/expenses/files?organization_id=${org._id}&month=2026-13`, owner)).status, 400);
+
+  // Fresh files are never unlinked candidates; age them
+  const q = (days?: number) => `/receipts/unlinked?organization_id=${org._id}${days ? `&older_than_days=${days}` : ''}`;
+  assert.equal((await call('GET', q(), owner)).body.count, 0);
+  await db.query(`UPDATE receipts SET created_at = '2026-01-01T00:00:00.000Z' WHERE organization_id = $1`, [org._id]);
+  const seen = await call('GET', q(), member); // admin may look
+  assert.equal(seen.status, 200);
+  assert.deepEqual(seen.body.files.map((f: { id: string }) => f.id), [orphan]);
+  assert.ok(seen.body.bytes > 0);
+  assert.equal((await call('GET', q(3), owner)).status, 400);           // under the 7-day floor
+  assert.equal((await call('DELETE', q(), member)).status, 403);        // admin can't delete
+  const del = await call('DELETE', q(), owner);
+  assert.equal(del.status, 200);
+  assert.equal(del.body.count, 1);
+  assert.equal((await call('GET', `/receipts/${orphan}`, owner)).status, 404);
+  assert.equal((await call('GET', `/receipts/${inv}`, owner)).status, 200);  // linked files kept
+  assert.equal((await call('GET', `/receipts/${slip}`, owner)).status, 200);
+  const log = await db.query(`SELECT detail FROM audit_log WHERE organization_id = $1 AND entity = 'unlinked_files'`, [org._id]);
+  assert.equal(JSON.parse(log.rows[0].detail).count, 1);
+});

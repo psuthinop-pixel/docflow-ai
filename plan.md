@@ -106,8 +106,8 @@ From the dashboard UX review of 30 Oct 2026. Items are ordered by priority; each
 - Tests: branch parsing including the buyer-block trap, API validation, and both workbooks read back cell by cell. 23/23 pass.
 
 ## Still open
-- [ ] Replaced or removed files stay stored, unlinked, for the audit trail. Add a cleanup (or a "removed files" view) if storage matters.
-- [ ] Supporting files aren't in the accountant's exports yet (CSV lists their labels only). A zip of a month's files per expense would close that.
+- [ ] Unlinked-file cleanup is manual (Settings → Storage, owner, 30+ days). Automate it (Vercel cron) once volume justifies it.
+- [ ] A single file over 4.5 MB can't be served by Vercel (response cap) although uploads allow 10 MB: View and the month zip fail for it. Fix by downscaling large photos on upload or serving files from object storage (Vercel Blob / S3) with signed URLs.
 - [ ] "Is a full tax invoice" isn't stored on expenses yet (`is_tax_invoice` is only detected at OCR time). Store it and require it for "claimable".
 - [ ] **Email delivery for invites** (Resend, SES or similar) instead of copy-paste. This would also allow a self-service "forgot password", which today needs `npm run seed` on the server.
 - [ ] Adding someone reveals whether an email already has a DocFlow account. This is acceptable for a small team tool, but worth revisiting before outside users sign up.

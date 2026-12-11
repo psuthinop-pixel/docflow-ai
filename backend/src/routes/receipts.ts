@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
 import { createHash } from 'node:crypto';
 import type { Db } from '../db.js';
@@ -6,6 +6,7 @@ import { all, newId, now, one } from '../db.js';
 import { membershipRole, requireAuth } from '../auth.js';
 import { extractReceipt } from '../extract/index.js';
 import { applyMemory, vendorMemory } from '../extract/memory.js';
+import { audit } from '../accounting/periods.js';
 
 export interface ReceiptOptions { maxUploadMb: number; ocrEngine: string }
 
@@ -112,6 +113,66 @@ export function receiptsRouter(db: Db, opts: ReceiptOptions): Router {
     } catch (err) {
       next(err);
     }
+  });
+
+  /*
+   * Unlinked files: stored but on no expense (replaced, removed, or scanned and never saved).
+   * Only files older than `older_than_days` (at least 7, default 30) count, so a scan in progress is never touched.
+   * Owner/admin can see them; only the owner can delete them.
+   */
+  const MIN_DAYS = 7;
+  const unlinked = async (orgId: string, days: number) =>
+    all<{ id: string; filename: string; mime: string; size: number; engine: string; created_at: string }>(
+      db,
+      `SELECT r.id, r.filename, r.mime, r.size, r.engine, r.created_at FROM receipts r
+       WHERE r.organization_id = $1 AND r.created_at < $2
+         AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.receipt_id = r.id)
+         AND NOT EXISTS (SELECT 1 FROM expense_attachments a WHERE a.receipt_id = r.id)
+       ORDER BY r.created_at`,
+      [orgId, new Date(Date.now() - days * 86_400_000).toISOString()],
+    );
+  const unlinkedRequest = async (req: Request, res: Response, roles: string[]) => {
+    const orgId = String(req.query.organization_id ?? '');
+    if (!orgId) { res.status(400).json({ detail: 'organization_id is required' }); return null; }
+    const role = await membershipRole(db, req.user!.id, orgId);
+    if (!role) { res.status(403).json({ detail: 'Not a member of this organization' }); return null; }
+    if (!roles.includes(role)) {
+      res.status(403).json({ detail: roles.length === 1 ? 'Only an owner can delete files' : 'Only an owner or admin can see unlinked files' });
+      return null;
+    }
+    const raw = req.query.older_than_days === undefined ? 30 : Number(req.query.older_than_days);
+    if (!Number.isInteger(raw) || raw < MIN_DAYS) {
+      res.status(400).json({ detail: `older_than_days must be a whole number of at least ${MIN_DAYS}` });
+      return null;
+    }
+    return { orgId, days: raw };
+  };
+  const summary = (files: { size: number }[], days: number) =>
+    ({ older_than_days: days, count: files.length, bytes: files.reduce((n, f) => n + Number(f.size), 0) });
+
+  r.get('/unlinked', async (req, res) => {
+    const q = await unlinkedRequest(req, res, ['owner', 'admin']);
+    if (!q) return;
+    const files = await unlinked(q.orgId, q.days);
+    res.json({ ...summary(files, q.days), files });
+  });
+
+  r.delete('/unlinked', async (req, res) => {
+    const q = await unlinkedRequest(req, res, ['owner']);
+    if (!q) return;
+    const files = await unlinked(q.orgId, q.days);
+    if (files.length) {
+      // Re-check links in the DELETE itself, in case a file was attached meanwhile.
+      await db.query(
+        `DELETE FROM receipts r WHERE r.id = ANY($1::text[])
+           AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.receipt_id = r.id)
+           AND NOT EXISTS (SELECT 1 FROM expense_attachments a WHERE a.receipt_id = r.id)`,
+        [files.map((f) => f.id)],
+      );
+      await audit(db, { orgId: q.orgId, userId: req.user!.id, action: 'delete', entity: 'unlinked_files',
+        detail: { ...summary(files, q.days), filenames: files.slice(0, 50).map((f) => f.filename) } });
+    }
+    res.json(summary(files, q.days));
   });
 
   r.get('/:id', async (req, res) => {

@@ -86,6 +86,19 @@ window.ExpenseApi = {
         return await response.json();
     },
 
+    /** One property's month: each record with its main and supporting files (for the zip). */
+    async monthFiles(organizationId, month) {
+        const token = localStorage.getItem('docflow-auth');
+        if (!token) throw new Error('No auth token found');
+        const q = new URLSearchParams({ organization_id: organizationId, month });
+        const response = await fetch(`${window.docflow_url}/expenses/files?${q}`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(body.detail || 'Failed to load files');
+        return body;
+    },
+
     /**
      * Delete an expense
      * @param {string} expenseId - The ID of the expense to delete

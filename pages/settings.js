@@ -90,6 +90,8 @@ window.SettingsPage = {
         <button class="btn btn-secondary btn-sm" id="exportBtn" onclick="SettingsPage.exportCsv()">⬇ Export CSV</button>
       </div>
 
+      ${this.renderStorage()}
+
       <div class="settings-section">
         <div class="settings-title">🔗 Integrations</div>
         <div class="settings-subtitle">Planned for Phase 3, one at a time. Nothing to configure yet.</div>
@@ -166,6 +168,63 @@ window.SettingsPage = {
             ${editable ? `<button onclick="SettingsPage.removeCategory(${i})" aria-label="Remove ${esc(c)}"
               style="background:none;border:none;color:inherit;cursor:pointer;font-size:0.9rem;line-height:1">×</button>` : ''}
           </span>`).join('');
+    },
+
+    /** Unlinked files (replaced, removed, or scanned and never saved): owner/admin see them, owner deletes. */
+    renderStorage() {
+        const org = this.org();
+        if (!org || !['owner', 'admin'].includes(org.role)) return '';
+        const orgId = org._id || org.id;
+        if (!this.storage || this.storage.orgId !== orgId) {
+            this.storage = { orgId, loading: true };
+            this.loadStorage();
+        }
+        const st = this.storage;
+        const mb = b => `${(b / 1048576).toFixed(b < 10485760 ? 1 : 0)} MB`;
+        const body = st.loading ? 'Checking…'
+            : st.error ? `<span style="color:var(--red)">${esc(st.error)}</span>`
+            : !st.count ? 'Nothing to clean up: every file older than 30 days is on an expense.'
+            : `<strong>${st.count}</strong> file${st.count === 1 ? '' : 's'} (${mb(st.bytes)}) older than 30 days ${st.count === 1 ? 'is' : 'are'} on no expense: replaced, removed, or scanned and never saved.
+               <details style="margin-top:6px"><summary style="cursor:pointer">Show files</summary>
+                 <ul style="margin:6px 0 0 18px;max-height:180px;overflow:auto">${st.files.map(f => `<li>${esc(f.filename)} · ${esc(fmtDate(f.created_at))} · ${Math.max(1, Math.round(f.size / 1024))} KB</li>`).join('')}</ul>
+               </details>`;
+        const canDelete = org.role === 'owner' && st.count > 0;
+        return `
+      <div class="settings-section" id="storageSection">
+        <div class="settings-title">🗄 Storage</div>
+        <div class="settings-subtitle">Files stay stored when they're replaced or removed from an expense. Clean up the ones nobody needs; files on an expense are never touched.</div>
+        <div style="font-size:0.85rem;margin-bottom:10px">${body}</div>
+        ${canDelete ? `<button class="btn btn-secondary btn-sm" id="purgeBtn" onclick="SettingsPage.purgeUnlinked()">🗑 Delete ${st.count} unlinked file${st.count === 1 ? '' : 's'}</button>` : ''}
+        ${org.role !== 'owner' && st.count ? `<div style="font-size:0.78rem;color:var(--text-secondary)">Only an owner can delete files.</div>` : ''}
+      </div>`;
+    },
+
+    async loadStorage() {
+        const orgId = this.storage.orgId;
+        try {
+            const r = await ReceiptApi.unlinked(orgId, 30);
+            if (this.storage.orgId === orgId) this.storage = { orgId, ...r };
+        } catch (error) {
+            if (this.storage.orgId === orgId) this.storage = { orgId, error: error.message };
+        }
+        const el = document.getElementById('storageSection');
+        if (el && this.storage.orgId === orgId) el.outerHTML = this.renderStorage();
+    },
+
+    async purgeUnlinked() {
+        const st = this.storage;
+        if (!st || !st.count) return;
+        if (!confirm(`Permanently delete ${st.count} file${st.count === 1 ? '' : 's'} that ${st.count === 1 ? 'is' : 'are'} on no expense and older than 30 days? This can't be undone.`)) return;
+        const btn = document.getElementById('purgeBtn');
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ Deleting…'; }
+        try {
+            const r = await ReceiptApi.unlinked(st.orgId, 30, { remove: true });
+            App.showToast('success', `🗑 Deleted ${r.count} file${r.count === 1 ? '' : 's'}`);
+        } catch (error) {
+            App.showToast('error', error.message);
+        }
+        this.storage = { orgId: st.orgId, loading: true };
+        this.loadStorage();
     },
 
     renderStatus() {
