@@ -7,7 +7,7 @@ export type AccountRole =
   | '' | 'cash' | 'bank' | 'input_vat' | 'input_vat_pending' | 'wht_prepaid'
   | 'fixed_asset' | 'accum_dep' | 'construction'
   | 'ap' | 'advances_payable' | 'director_loan' | 'output_vat' | 'pp36_payable' | 'wht_payable'
-  | 'dep_expense' | 'receivable' | 'commission';
+  | 'dep_expense' | 'receivable' | 'commission' | 'entertainment';
 
 export interface SeedAccount {
   code: string;
@@ -72,7 +72,8 @@ export const SEED_ACCOUNTS: SeedAccount[] = [
   { code: '6140', name: 'Office supplies', name_th: 'วัสดุสำนักงาน', type: 'expense' },
   { code: '6150', name: 'Travel & fuel', name_th: 'ค่าเดินทางและค่าน้ำมัน', type: 'expense' },
   { code: '6160', name: 'Software & subscriptions', name_th: 'ค่าซอฟต์แวร์และบริการออนไลน์', type: 'expense' },
-  { code: '6170', name: 'Meals & entertainment', name_th: 'ค่ารับรอง', type: 'expense' },
+  // Input VAT on entertainment is not claimable (Revenue Code s.82/5(6)); the role drives that rule
+  { code: '6170', name: 'Meals & entertainment', name_th: 'ค่ารับรอง', type: 'expense', role: 'entertainment' },
   { code: '6180', name: 'Telephone & internet', name_th: 'ค่าโทรศัพท์และอินเทอร์เน็ต', type: 'expense' },
   { code: '6190', name: 'Professional fees', name_th: 'ค่าธรรมเนียมวิชาชีพ', type: 'expense' },
   { code: '6200', name: 'Bank charges', name_th: 'ค่าธรรมเนียมธนาคาร', type: 'expense' },

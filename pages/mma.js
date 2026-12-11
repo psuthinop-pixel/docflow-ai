@@ -11,7 +11,7 @@ window.MmaPage = {
     accounts: [],
     revenue: null,        // GET /accounting/revenue for this property and month (lines you can edit)
 
-    REASONS: { fuel: 'Fuel (passenger car): VAT kept in cost', excluded: 'Marked not claimable', missing_tax_id: 'No 13-digit seller tax ID' },
+    REASONS: { fuel: 'Fuel (passenger car): VAT kept in cost', entertainment: 'Entertainment (ค่ารับรอง): VAT kept in cost', excluded: 'Marked not claimable', missing_tax_id: 'No 13-digit seller tax ID' },
 
     defaultMonth() {
         const d = new Date();

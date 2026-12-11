@@ -898,3 +898,51 @@ test('staff welfare: food & beverage categories suggest 6115, entertainment stay
   assert.ok(again.some((x: { code: string }) => x.code === '6115'));
   assert.equal((await call('GET', `/accounting/mapping?${q}`, a)).body.categories.find((x: { category: string }) => x.category === 'Meals').account_code, '6170');
 });
+
+test('entertainment (ค่ารับรอง) VAT is not claimable by default; welfare is; override and closed months respected', async () => {
+  const a = await login('a@test.com');
+  const org = (await call('POST', '/organizations', a, { organization_name: 'Ent Hotel', categories: ['Entertainment', 'Meals', 'Client dinners', 'ค่ารับรอง'] })).body;
+  const o = `organization_id=${org._id}`;
+  const accts = (await call('GET', `/accounting/accounts?${o}`, a)).body;
+  assert.equal(accts.find((x: { code: string }) => x.code === '6170').role, 'entertainment');
+  await call('PUT', '/accounting/mapping', a, { organization_id: org._id, mappings: [
+    { category: 'Entertainment', account_code: '6170' }, { category: 'Meals', account_code: '6115' },
+    { category: 'Client dinners', account_code: '6115' }, // the owner says it's welfare: the mapping wins over the name
+  ] });
+  const add = (f: Record<string, unknown>) => call('POST', '/expenses', a, {
+    organization_id: org._id, currency: 'THB', status: 'confirmed', vendor_taxid: '0107537000521', total: 1070, tax_amount: 70,
+    payment_source: 'company', ...f,
+  });
+
+  // October, closed first: entertainment VAT was counted as claimable then, and stays so
+  await add({ vendor_name: 'Old dinner', category: 'Entertainment', date: '2026-10-10' });
+  assert.equal((await call('POST', '/accounting/periods/close', a, { organization_id: org._id, month: '2026-10' })).status, 200);
+
+  await add({ vendor_name: 'Client dinner', category: 'Entertainment', date: '2026-11-03' });
+  await add({ vendor_name: 'Staff lunch', category: 'Meals', date: '2026-11-04' });
+  await add({ vendor_name: 'Mapped welfare', category: 'Client dinners', date: '2026-11-05' });
+  await add({ vendor_name: 'Gift basket', category: 'ค่ารับรอง', date: '2026-11-06' }); // unmapped: name decides
+  const over = (await add({ vendor_name: 'Overridden', category: 'Entertainment', date: '2026-11-07', vat_claim: 'yes' })).body;
+  assert.equal(over.vat_claim, 'yes');
+
+  const vat = async (month: string) => Object.fromEntries((await call('GET', `/reports/vat?${o}&month=${month}`, a)).body
+    .map((x: { vendor_name: string; claimable: boolean; entertainment: boolean }) => [x.vendor_name, [x.claimable, x.entertainment]]));
+  assert.deepEqual(await vat('2026-11'), {
+    'Client dinner': [false, true], 'Staff lunch': [true, false], 'Mapped welfare': [true, false],
+    'Gift basket': [false, true], 'Overridden': [true, false],
+  });
+  assert.deepEqual((await vat('2026-10'))['Old dinner'], [true, false]); // filed month unchanged
+
+  // Summary: the reason is reported; claimable total = 3 × 70
+  const s = (await call('GET', `/reports/summary?${o}&from=2026-11&to=2026-11`, a)).body;
+  assert.equal(s.by_month[0].vat_claimable, 210);
+  const gaps = Object.fromEntries(s.vat_not_claimable.map((x: { reason: string; vat: number; count: number }) => [x.reason, [x.vat, x.count]]));
+  assert.deepEqual(gaps.entertainment, [140, 2]);
+
+  // Journal: entertainment VAT kept in cost (6170 gets 1070, no input VAT for it)
+  await call('PUT', '/accounting/mapping', a, { organization_id: org._id, mappings: [{ category: 'ค่ารับรอง', account_code: '6170' }] });
+  const j = (await call('GET', `/accounting/journal?${o}&month=2026-11`, a)).body;
+  const tb = Object.fromEntries(j.trial_balance.map((x: { account_code: string; debit: number }) => [x.account_code, x.debit]));
+  assert.equal(tb['6170'], 1070 + 1070 + 1000); // two not claimable gross, the overridden one net
+  assert.equal(tb['1150'], 70 * 3);
+});
