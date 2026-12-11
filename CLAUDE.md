@@ -25,6 +25,8 @@ properties. Owner/operator is the user; the accountant consumes the exports.
   saved as a whole list via `attachments` on POST/PUT `/expenses`; changing them in a closed month is locked like any edit.
   The month zip for the accountant is built in the browser from `GET /expenses/files` (Vercel caps responses at 4.5 MB).
   Files on no expense are deleted only by an owner, only when older than 7+ days (`/receipts/unlinked`), and audited.
+  Stored files must stay ≤ 4.2 MB (Vercel's 4.5 MB request/response cap): photos over 2 MB are shrunk in the browser
+  (`services/images.js`) and again on the server (`backend/src/images.ts`, same targets); oversize PDFs get 413.
 - `payment_source`: 'company' (direct transfer) or 'advance' (สำรองจ่าย). `reimbursed_at` is owner/admin only.
 - Dates are Western year (dd/mm/yyyy) in exports; seller branch stored as the 5-digit RD code.
 - Approval and FX rates are owner/admin only. Closing a month: owner/admin; reopening: owner only, with a reason.

@@ -304,3 +304,38 @@ test('month files manifest and unlinked-file cleanup', { timeout: 60_000 }, asyn
   const log = await db.query(`SELECT detail FROM audit_log WHERE organization_id = $1 AND entity = 'unlinked_files'`, [org._id]);
   assert.equal(JSON.parse(log.rows[0].detail).count, 1);
 });
+
+test('a large photo upload is stored shrunk (servable on Vercel); the receipt keeps working', { timeout: 60_000 }, async () => {
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const owner = await login('owner@test.com');
+  const org = (await call('POST', '/organizations', owner, { organization_name: 'Big Photo Co' })).body;
+  const c = createCanvas(2600, 2000);
+  const ctx = c.getContext('2d');
+  const d = ctx.createImageData(2600, 2000);
+  let x = 7;
+  for (let i = 0; i < d.data.length; i++) { x = (x * 1103515245 + 12345) >>> 0; d.data[i] = i % 4 === 3 ? 255 : x >>> 24; }
+  ctx.putImageData(d, 0, 0);
+  const big = Buffer.from(await c.encode('jpeg', 85));
+  assert.ok(big.length > 2 * 1024 * 1024 && big.length < 5 * 1024 * 1024, `fixture ${big.length}`);
+  const fd = new FormData();
+  fd.append('organization_id', org._id);
+  fd.append('extract', '0');
+  fd.append('file', new Blob([big], { type: 'image/jpeg' }), 'IMG_0001.JPG');
+  const up = await call('POST', '/receipts', owner, fd);
+  assert.equal(up.status, 201);
+  assert.equal(up.body.receipt.mime, 'image/jpeg');
+  assert.equal(up.body.receipt.filename, 'IMG_0001.jpg');
+  assert.ok(up.body.receipt.size < big.length);
+  const file = await call('GET', `/receipts/${up.body.receipt._id}/file`, owner);
+  assert.equal((file.body as ArrayBuffer).byteLength, up.body.receipt.size);
+
+  // A PDF over the serve limit can't be shrunk: refused with a clear reason, nothing stored
+  const before = (await db.query('SELECT count(*)::int AS n FROM receipts')).rows[0].n;
+  const pdf = new FormData();
+  pdf.append('organization_id', org._id);
+  pdf.append('file', new Blob([Buffer.alloc(4.5 * 1024 * 1024, 32)], { type: 'application/pdf' }), 'scan.pdf');
+  const refused = await call('POST', '/receipts', owner, pdf);
+  assert.equal(refused.status, 413);
+  assert.match(refused.body.detail, /PDF is 4\.5 MB/);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM receipts')).rows[0].n, before);
+});

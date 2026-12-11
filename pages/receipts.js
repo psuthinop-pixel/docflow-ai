@@ -31,7 +31,7 @@ window.ReceiptsPage = {
             <input type="file" accept="image/jpeg,image/png,image/webp,.pdf" onchange="ReceiptsPage.onFileSelect(event)" id="fileInput">
             <span class="upload-zone-icon">${UI.icon('upload', '📤')}</span>
             <h3>Drop receipt here or click to browse</h3>
-            <p>Supports JPG, PNG, WebP, PDF · Max 10 MB</p>
+            <p>Supports JPG, PNG, WebP, PDF · Large photos are shrunk automatically · PDF up to 4 MB</p>
             <div style="margin-top:16px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
               <span class="badge badge-info">📷 Photo</span>
               <span class="badge badge-info">📄 PDF</span>
@@ -445,7 +445,6 @@ window.ReceiptsPage = {
     this.refreshAttachment();
     try {
       for (const file of target === 'main' ? files.slice(0, 1) : files) {
-        if (file.size > 10 * 1024 * 1024) { App.showToast('error', `${file.name} is over 10 MB`); continue; }
         if (target === 'extra' && r.attachments.length >= 10) { App.showToast('error', 'Up to 10 supporting files'); break; }
         const res = await ReceiptApi.upload(App.currentCompany, file, { extract: false });
         const others = (res.duplicates || []).filter(d => d.id !== r.id);
@@ -597,7 +596,9 @@ window.ReceiptsPage = {
     this.currentFile = file;
     document.getElementById('filePreview').style.display = 'block';
     document.getElementById('previewName').textContent = file.name;
-    document.getElementById('previewSize').textContent = (file.size / 1024).toFixed(0) + ' KB';
+    const large = /^image\//.test(file.type) && file.size > ImagePrep.SHRINK_ABOVE;
+    document.getElementById('previewSize').textContent = (file.size < 1048576 ? (file.size / 1024).toFixed(0) + ' KB' : ImagePrep.mb(file.size))
+      + (large ? ' · will be shrunk to about 2 MB on upload' : '');
     document.getElementById('previewIcon').textContent = file.type === 'application/pdf' ? '📄' : '🖼️';
   },
 
@@ -669,7 +670,7 @@ window.ReceiptsPage = {
         _origAttachments: [],
       };
       prog.style.width = '100%';
-      stat.textContent = '✅ Extraction complete!';
+      stat.textContent = '✅ Extraction complete!' + (res.shrunk ? ` Photo shrunk ${ImagePrep.mb(res.shrunk.from)} → ${ImagePrep.mb(res.shrunk.to)}.` : '');
       this.showResult();
       this.loadAttachment();
     } catch (error) {

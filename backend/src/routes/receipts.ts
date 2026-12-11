@@ -7,6 +7,7 @@ import { membershipRole, requireAuth } from '../auth.js';
 import { extractReceipt } from '../extract/index.js';
 import { applyMemory, vendorMemory } from '../extract/memory.js';
 import { audit } from '../accounting/periods.js';
+import { SERVE_LIMIT, shrinkImage } from '../images.js';
 
 export interface ReceiptOptions { maxUploadMb: number; ocrEngine: string }
 
@@ -53,6 +54,15 @@ export function receiptsRouter(db: Db, opts: ReceiptOptions): Router {
       const file = req.file;
       if (!file) return res.status(400).json({ detail: 'file is required (JPEG, PNG, WebP or PDF)' });
 
+      // Store a shrunk copy of a large photo so it can always be served (Vercel caps responses at 4.5 MB);
+      // the original is what gets read. Anything still too large (a big PDF) is refused before an OCR call.
+      const stored = await shrinkImage(file.buffer, file.mimetype, file.originalname);
+      if (stored.buffer.length > SERVE_LIMIT) {
+        const mb = (stored.buffer.length / 1048576).toFixed(1);
+        return res.status(413).json({ detail: file.mimetype === 'application/pdf'
+          ? `This PDF is ${mb} MB; the limit is 4 MB. Export or scan it at a lower resolution, or upload photos of the pages.`
+          : `This file is ${mb} MB even after shrinking; the limit is 4 MB.` });
+      }
       const org = (await one<{ categories: string; organization_name: string }>(db, 'SELECT categories, organization_name FROM organizations WHERE id = $1', [orgId]))!;
       const attachOnly = ['0', 'false'].includes(String(req.body?.extract ?? ''));
       const extraction = attachOnly
@@ -60,13 +70,13 @@ export function receiptsRouter(db: Db, opts: ReceiptOptions): Router {
         : await extractReceipt(file.buffer, file.mimetype, JSON.parse(org.categories), opts.ocrEngine, org.organization_name);
 
       const id = newId();
-      const sha256 = createHash('sha256').update(file.buffer).digest('hex');
+      const sha256 = createHash('sha256').update(stored.buffer).digest('hex');
       await db.query(
         `INSERT INTO receipts (id, organization_id, uploaded_by, filename, mime, size, sha256, content,
            engine, confidence, ocr_text, extracted, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
         [
-          id, orgId, req.user!.id, file.originalname, file.mimetype, file.size, sha256, file.buffer,
+          id, orgId, req.user!.id, stored.filename, stored.mime, stored.buffer.length, sha256, stored.buffer,
           extraction.engine, extraction.confidence, extraction.text, JSON.stringify(extraction.fields), now(),
         ],
       );

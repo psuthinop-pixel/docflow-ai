@@ -11,6 +11,9 @@ window.ReceiptApi = {
         const token = localStorage.getItem('docflow-auth');
         if (!token) throw new Error('No auth token found');
 
+        // Large photos are shrunk here: Vercel refuses requests over 4.5 MB (throws a readable error for big PDFs)
+        file = await window.ImagePrep.prepare(file);
+
         const form = new FormData();
         form.append('organization_id', organizationId);
         if (!extract) form.append('extract', '0');
@@ -25,11 +28,14 @@ window.ReceiptApi = {
         });
 
         if (!response.ok) {
-            const error = await response.json().catch(() => ({ detail: 'Upload failed' }));
-            throw new Error(error.detail || 'Upload failed');
+            const fallback = response.status === 413 ? 'File is too large (limit 4 MB)' : 'Upload failed';
+            const error = await response.json().catch(() => ({ detail: fallback }));
+            throw new Error(error.detail || fallback);
         }
 
-        return await response.json();
+        const result = await response.json();
+        if (file.shrunkFrom) result.shrunk = { from: file.shrunkFrom, to: file.size };
+        return result;
     },
 
     /**
