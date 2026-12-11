@@ -138,6 +138,8 @@ window.AccountingSection = {
             <button class="btn ${r.ready ? 'btn-primary' : 'btn-secondary'} btn-sm" id="journalBtn" ${r.ready && r.entries?.length ? '' : 'disabled'}
               title="${r.ready ? 'General journal and trial balance for this month' : 'Fix the items below first'}"
               onclick="AccountingSection.downloadJournal()">⬇ Journal (Excel)</button>
+            <button class="btn btn-secondary btn-sm" id="filesZipBtn" title="Every receipt file of this month, one folder per expense, with an index for the accountant"
+              onclick="AccountingSection.downloadFiles()">⬇ Files (zip)</button>
             ${closeBtn}${reopenBtn}
           </div>
           ${!closed && (r.blockers.length || r.warnings.length) ? `<ul style="margin:6px 0 0 18px;font-size:0.82rem">
@@ -237,6 +239,79 @@ window.AccountingSection = {
             App.showToast('error', error.message);
         }
         if (btn) { btn.disabled = false; btn.textContent = '⬇ Journal (Excel)'; }
+    },
+
+    /**
+     * The month's files as a zip, built in the browser: one folder per expense (numbered in date order),
+     * main file first, then supporting files, plus index.csv listing every record and what's missing.
+     */
+    async downloadFiles() {
+        const btn = document.getElementById('filesZipBtn');
+        const label = '⬇ Files (zip)';
+        const set = t => { if (btn) btn.textContent = t; };
+        if (btn) btn.disabled = true;
+        set('⏳ Listing…');
+        try {
+            const m = await ExpenseApi.monthFiles(this.orgId, this.month);
+            const LABELS = { main: 'Tax invoice', payment_slip: 'Payment slip', quotation: 'Quotation', delivery_note: 'Delivery note', contract: 'Contract', other: 'Other' };
+            const clean = (v, max = 60) => String(v || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+            const ddmmyyyy = v => { const s = String(v || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s.slice(8)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : ''; };
+            const root = clean(`${m.organization_name} files ${m.month}`, 80) || `files ${m.month}`;
+            const total = m.expenses.reduce((n, e) => n + e.files.length, 0);
+            const jobs = [];
+            const index = [['No.', 'Folder', 'Date', 'Vendor', 'Vendor tax ID', 'Invoice no.', 'Total', 'Currency', 'Total THB', 'VAT', 'Category', 'Status', 'Main file', 'Supporting files', 'Problems']];
+            m.expenses.forEach((e, i) => {
+                const no = String(i + 1).padStart(3, '0');
+                const folder = clean(`${no} ${ddmmyyyy(e.date).replace(/\//g, '-')} ${e.vendor_name} ${e.invoice_number}`, 90);
+                const used = new Set();
+                e.files.forEach((f, k) => {
+                    const ext = (String(f.filename || '').match(/\.[A-Za-z0-9]{1,5}$/) || [{ 'application/pdf': '.pdf', 'image/png': '.png', 'image/webp': '.webp' }[f.mime] || '.jpg'])[0];
+                    let name = clean(`${k + 1} ${LABELS[f.label] || 'Other'} - ${String(f.filename || '').replace(/\.[^.]+$/, '')}`, 80) + ext;
+                    while (used.has(name)) name = name.replace(ext, `_${k}${ext}`);
+                    used.add(name);
+                    jobs.push({ e, f, path: `${root}/${folder}/${name}` });
+                });
+                e._row = [no, folder, ddmmyyyy(e.date), e.vendor_name, e.vendor_taxid, e.invoice_number, e.total, e.currency, e.total_thb ?? '', e.tax_amount, e.category, e.status,
+                    e.files.some(f => f.label === 'main') ? 'yes' : 'MISSING',
+                    e.files.filter(f => f.label !== 'main').map(f => LABELS[f.label] || f.label).join('; ')];
+                e._problems = [];
+                if (!e.files.some(f => f.label === 'main')) e._problems.push('No tax invoice / receipt file');
+            });
+
+            const entries = [];
+            let done = 0, next = 0;
+            const worker = async () => {
+                while (next < jobs.length) {
+                    const order = next++;
+                    const job = jobs[order];
+                    try {
+                        entries.push({ name: job.path, data: await ReceiptApi.fileBytes(job.f.receipt_id), order });
+                    } catch {
+                        job.e._problems.push(`Could not download ${job.f.filename}`);
+                    }
+                    set(`⏳ ${++done}/${total} files`);
+                }
+            };
+            await Promise.all(Array.from({ length: 4 }, worker));
+            entries.sort((a, b) => a.order - b.order);
+
+            for (const e of m.expenses) index.push([...e._row, e._problems.join('; ')]);
+            const csv = '﻿' + index.map((r, i) => r.map((v, k) => i === 0 ? csvCell(v) : csvCell(v, { taxId: k === 4, numeric: [6, 8, 9].includes(k) })).join(',')).join('\r\n');
+            entries.unshift({ name: `${root}/index.csv`, data: csv });
+
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(Zip.build(entries));
+            a.download = `${root}.zip`.replace(/[^\w฀-๿ .-]+/g, '_');
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+            const missing = m.expenses.filter(e => e._problems.length).length;
+            App.showToast(missing ? 'info' : 'success',
+                `⬇ ${m.expenses.length} record${m.expenses.length === 1 ? '' : 's'}, ${entries.length - 1} file${entries.length === 2 ? '' : 's'}${missing ? ` · ${missing} with a missing file (see index.csv)` : ''}`, missing ? 6000 : 3000);
+        } catch (error) {
+            App.showToast('error', error.message);
+        }
+        if (btn) btn.disabled = false;
+        set(label);
     },
 
     async save() {

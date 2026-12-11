@@ -106,6 +106,9 @@ From the dashboard UX review of 30 Oct 2026. Items are ordered by priority; each
 - Tests: branch parsing including the buyer-block trap, API validation, and both workbooks read back cell by cell. 23/23 pass.
 
 ## Still open
+- [ ] Unlinked-file cleanup is manual (Settings → Storage, owner, 30+ days). Automate it (Vercel cron) once volume justifies it.
+- [x] Large photos are shrunk to ≤ ~2 MB (upright JPEG, long edge 2400 px) in the browser before upload, with a server safety net; files over 4 MB that can't be shrunk (big PDFs) are refused with a clear message. Files stored before this: `npm run shrink-files` (dry run, then `-- --apply`).
+- [ ] Option B, when storage grows: keep file bytes in object storage (Vercel Blob / S3) with signed URLs instead of Postgres; removes the 4 MB PDF limit and shrinks the database.
 - [ ] "Is a full tax invoice" isn't stored on expenses yet (`is_tax_invoice` is only detected at OCR time). Store it and require it for "claimable".
 - [ ] **Email delivery for invites** (Resend, SES or similar) instead of copy-paste. This would also allow a self-service "forgot password", which today needs `npm run seed` on the server.
 - [ ] Adding someone reveals whether an email already has a DocFlow account. This is acceptable for a small team tool, but worth revisiting before outside users sign up.

@@ -4,6 +4,7 @@ import { all, newId, now, one } from '../db.js';
 import { membershipRole, requireAuth } from '../auth.js';
 import { normalizeBranch } from '../extract/parse.js';
 import { audit, changedFields, lockProblem, monthOf } from '../accounting/periods.js';
+import { MONTH } from './reports.js';
 
 const STATUSES = ['draft', 'confirmed', 'approved', 'disabled'];
 const APPROVERS = ['owner', 'admin'];
@@ -14,6 +15,10 @@ const EDITABLE = [
   'payment_source', 'paid_by', 'reimbursed_at',
 ] as const;
 const SUPPLY_TYPES = ['', 'service', 'goods'];
+/** What a supporting file is, for the accountant. The main file (tax invoice / receipt) is expenses.receipt_id. */
+export const ATTACHMENT_LABELS = ['payment_slip', 'quotation', 'delivery_note', 'contract', 'other'];
+const MAX_ATTACHMENTS = 10;
+type Attachment = { receipt_id: string; label: string };
 const VAT_CLAIMS = ['', 'yes', 'no'];
 const CAPEX = ['', 'yes', 'no'];
 const PAYMENT_SOURCES = ['', 'company', 'advance'];
@@ -95,6 +100,27 @@ function clean(body: Record<string, unknown>): string | Record<string, string | 
 
 const toApi = (e: ExpenseRow) => ({ ...e, _id: e.id });
 
+/** Validate body.attachments: [{ receipt_id, label }], in display order. Returns an error message, the list, or undefined if absent. */
+function cleanAttachments(v: unknown): string | Attachment[] | undefined {
+  if (v === undefined) return undefined;
+  if (v === null) return [];
+  if (!Array.isArray(v)) return 'attachments must be a list of { receipt_id, label }';
+  if (v.length > MAX_ATTACHMENTS) return `At most ${MAX_ATTACHMENTS} supporting files per expense`;
+  const out: Attachment[] = [];
+  for (const a of v) {
+    const id = typeof a === 'string' ? a : a && typeof a === 'object' ? String((a as Record<string, unknown>).receipt_id ?? '') : '';
+    const label = a && typeof a === 'object' ? String((a as Record<string, unknown>).label ?? 'other') || 'other' : 'other';
+    if (!id) return 'Each attachment needs a receipt_id';
+    if (!ATTACHMENT_LABELS.includes(label)) return `attachment label must be one of ${ATTACHMENT_LABELS.join(', ')}`;
+    if (out.some((x) => x.receipt_id === id)) return 'The same file is attached twice';
+    out.push({ receipt_id: id, label });
+  }
+  return out;
+}
+
+const sameAttachments = (a: Attachment[], b: Attachment[]) =>
+  a.length === b.length && a.every((x, i) => x.receipt_id === b[i].receipt_id && x.label === b[i].label);
+
 type Fields = Record<string, string | number | null>;
 
 const round = (n: number, dp = 2) => Math.round(n * 10 ** dp) / 10 ** dp;
@@ -164,6 +190,46 @@ export function expensesRouter(db: Db): Router {
       [userId, id],
     );
 
+  /** Supporting files of these expenses, with file details, keyed by expense id. */
+  const attachmentsOf = async (ids: string[]) => {
+    const map = new Map<string, Record<string, unknown>[]>();
+    if (!ids.length) return map;
+    const rows = await all<Record<string, unknown> & { expense_id: string }>(
+      db,
+      `SELECT a.expense_id, a.receipt_id, a.label, r.filename, r.mime, r.size, a.created_at
+       FROM expense_attachments a JOIN receipts r ON r.id = a.receipt_id
+       WHERE a.expense_id = ANY($1::text[]) ORDER BY a.position, a.created_at`,
+      [ids],
+    );
+    for (const { expense_id, ...a } of rows) map.set(expense_id, [...(map.get(expense_id) ?? []), a]);
+    return map;
+  };
+  const withAttachments = async (rows: ExpenseRow[]) => {
+    const map = await attachmentsOf(rows.map((e) => e.id));
+    return rows.map((e) => ({ ...toApi(e), attachments: map.get(e.id) ?? [] }));
+  };
+
+  /** Every supporting file must be a receipt of this organization and not the main file. */
+  const checkAttachments = async (orgId: string, list: Attachment[], mainId: unknown) => {
+    if (!list.length) return null;
+    if (mainId && list.some((a) => a.receipt_id === mainId)) return { status: 400, detail: 'The main file is already on this expense' };
+    const found = await all<{ id: string }>(
+      db, 'SELECT id FROM receipts WHERE organization_id = $1 AND id = ANY($2::text[])', [orgId, list.map((a) => a.receipt_id)],
+    );
+    return found.length === list.length ? null : { status: 400, detail: 'An attachment is not a file of this organization' };
+  };
+
+  const saveAttachments = async (expenseId: string, list: Attachment[], userId: string, previous: Attachment[] = []) => {
+    await db.query('DELETE FROM expense_attachments WHERE expense_id = $1', [expenseId]);
+    const ts = now();
+    for (const [i, a] of list.entries()) {
+      await db.query(
+        `INSERT INTO expense_attachments (expense_id, receipt_id, label, position, added_by, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+        [expenseId, a.receipt_id, a.label, i, previous.some((p) => p.receipt_id === a.receipt_id) ? null : userId, ts],
+      );
+    }
+  };
+
   /** Role and receipt checks shared by create and update. */
   const checkWrite = async (orgId: string, role: string, fields: Fields) => {
     if (fields.status === 'approved' && !APPROVERS.includes(role)) {
@@ -213,7 +279,7 @@ export function expensesRouter(db: Db): Router {
         `SELECT * FROM expenses WHERE organization_id = $1 ORDER BY ${order}${limit ? ` LIMIT ${limit}` : ''}`,
         [orgId],
       );
-      return res.json(rows.map(toApi));
+      return res.json(await withAttachments(rows));
     }
     const rows = await all<ExpenseRow>(
       db,
@@ -222,7 +288,42 @@ export function expensesRouter(db: Db): Router {
        ORDER BY e.date DESC NULLS LAST, e.created_at DESC`,
       [req.user!.id],
     );
-    res.json(rows.map(toApi));
+    res.json(await withAttachments(rows));
+  });
+
+  /**
+   * One property's files for one month, for the accountant's zip (built in the browser: a Vercel response
+   * is capped at 4.5 MB). Every record except disabled ones, in date order, with its main and supporting files.
+   */
+  r.get('/files', async (req, res) => {
+    const orgId = String(req.query.organization_id ?? '');
+    const month = String(req.query.month ?? '');
+    if (!orgId) return res.status(400).json({ detail: 'organization_id is required' });
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return res.status(400).json({ detail: 'month must be YYYY-MM' });
+    if (!(await membershipRole(db, req.user!.id, orgId))) return res.status(403).json({ detail: 'Not a member of this organization' });
+    const rows = await all<ExpenseRow & { main_filename: string | null; main_mime: string | null; main_size: number | null }>(
+      db,
+      `SELECT e.id, e.date, e.created_at, e.vendor_name, e.vendor_taxid, e.invoice_number, e.total, e.tax_amount, e.currency,
+              e.total_thb, e.category, e.status, e.receipt_id, r.filename AS main_filename, r.mime AS main_mime, r.size AS main_size
+       FROM expenses e LEFT JOIN receipts r ON r.id = e.receipt_id
+       WHERE e.organization_id = $1 AND e.status <> 'disabled' AND ${MONTH} = $2
+       ORDER BY ${MONTH}, COALESCE(NULLIF(e.date, ''), e.created_at), e.created_at`,
+      [orgId, month],
+    );
+    const extras = await attachmentsOf(rows.map((e) => e.id));
+    const org = await one<{ organization_name: string }>(db, 'SELECT organization_name FROM organizations WHERE id = $1', [orgId]);
+    res.json({
+      organization_name: org?.organization_name ?? '',
+      month,
+      expenses: rows.map(({ main_filename, main_mime, main_size, ...e }) => ({
+        ...e,
+        _id: e.id,
+        files: [
+          ...(e.receipt_id ? [{ receipt_id: e.receipt_id, label: 'main', filename: main_filename, mime: main_mime, size: main_size }] : []),
+          ...(extras.get(e.id) ?? []),
+        ],
+      })),
+    });
   });
 
   r.post('/', async (req, res) => {
@@ -233,7 +334,10 @@ export function expensesRouter(db: Db): Router {
     if (!role) return res.status(403).json({ detail: 'Not a member of this organization' });
     const fields = clean(body);
     if (typeof fields === 'string') return res.status(400).json({ detail: fields });
-    const problem = (await checkWrite(orgId, role, fields)) ?? convert({}, fields, role, req.user!.id) ?? fxPendingApproval({}, fields);
+    const attachments = cleanAttachments(body.attachments);
+    if (typeof attachments === 'string') return res.status(400).json({ detail: attachments });
+    const problem = (await checkWrite(orgId, role, fields)) ?? (await checkAttachments(orgId, attachments ?? [], fields.receipt_id))
+      ?? convert({}, fields, role, req.user!.id) ?? fxPendingApproval({}, fields);
     if (problem) return res.status(problem.status).json({ detail: problem.detail });
 
     if (body.allow_duplicate !== true) {
@@ -251,10 +355,11 @@ export function expensesRouter(db: Db): Router {
     const cols = ['id', 'organization_id', 'created_by', 'created_at', 'updated_at', ...Object.keys(fields)];
     const vals = [id, orgId, req.user!.id, ts, ts, ...Object.values(fields)];
     await db.query(`INSERT INTO expenses (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')})`, vals);
+    if (attachments?.length) await saveAttachments(id, attachments, req.user!.id);
     const created = (await findOwned(id, req.user!.id))!;
     await audit(db, { orgId, userId: req.user!.id, action: 'create', entity: 'expense', entityId: id, month: monthOf(created),
-      detail: { vendor_name: created.vendor_name, total: created.total, status: created.status } });
-    res.status(201).json(toApi(created));
+      detail: { vendor_name: created.vendor_name, total: created.total, status: created.status, ...(attachments?.length ? { attachments: attachments.length } : {}) } });
+    res.status(201).json((await withAttachments([created]))[0]);
   });
 
   r.put('/:id', async (req, res) => {
@@ -263,10 +368,17 @@ export function expensesRouter(db: Db): Router {
     const role = (await membershipRole(db, req.user!.id, existing.organization_id))!;
     const fields = clean(req.body ?? {});
     if (typeof fields === 'string') return res.status(400).json({ detail: fields });
+    const attachments = cleanAttachments((req.body ?? {}).attachments);
+    if (typeof attachments === 'string') return res.status(400).json({ detail: attachments });
+    const before = ((await attachmentsOf([existing.id])).get(existing.id) ?? []) as Attachment[];
+    const attachmentsChanged = attachments !== undefined && !sameAttachments(before, attachments);
     if (existing.status === 'approved' && !APPROVERS.includes(role)) {
       return res.status(403).json({ detail: 'Approved expenses can only be changed by an owner or admin' });
     }
     const problem = (await checkWrite(existing.organization_id, role, fields))
+      ?? (attachments === undefined && fields.receipt_id && before.some((a) => a.receipt_id === fields.receipt_id)
+        ? { status: 400, detail: 'That file is already a supporting file of this expense' } : null)
+      ?? (attachmentsChanged ? await checkAttachments(existing.organization_id, attachments!, 'receipt_id' in fields ? fields.receipt_id : existing.receipt_id) : null)
       ?? convert(existing, fields, role, req.user!.id) ?? fxPendingApproval(existing, fields);
     if (problem) return res.status(problem.status).json({ detail: problem.detail });
     if (fields.status === 'approved' && existing.status !== 'approved') {
@@ -274,7 +386,11 @@ export function expensesRouter(db: Db): Router {
     } else if (fields.status && fields.status !== 'approved') {
       Object.assign(fields, { approved_by: null, approved_at: null });
     }
-    const changes = changedFields(existing, fields);
+    const changes: Record<string, unknown> = changedFields(existing, fields);
+    if (attachmentsChanged) {
+      const names = (l: Attachment[]) => l.map((a) => `${a.label}:${a.receipt_id}`);
+      changes.attachments = { from: names(before), to: names(attachments!) };
+    }
     const locked = await lockProblem(db, existing.organization_id, existing, { ...existing, ...fields }, Object.keys(changes));
     if (locked) return res.status(locked.status).json({ detail: locked.detail });
     const keys = Object.keys(fields);
@@ -284,11 +400,12 @@ export function expensesRouter(db: Db): Router {
         [...Object.values(fields), now(), req.params.id],
       );
     }
+    if (attachmentsChanged) await saveAttachments(existing.id, attachments!, req.user!.id, before);
     if (Object.keys(changes).length) {
       await audit(db, { orgId: existing.organization_id, userId: req.user!.id, action: 'update', entity: 'expense', entityId: existing.id,
         month: monthOf({ ...existing, ...fields }), detail: { vendor_name: existing.vendor_name, changes } });
     }
-    res.json(toApi((await findOwned(req.params.id, req.user!.id))!));
+    res.json((await withAttachments([(await findOwned(req.params.id, req.user!.id))!]))[0]);
   });
 
   r.delete('/:id', async (req, res) => {

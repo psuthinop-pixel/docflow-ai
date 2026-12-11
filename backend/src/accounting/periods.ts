@@ -51,7 +51,7 @@ export async function lockProblem(
 
 export async function audit(
   db: Db,
-  e: { orgId: string; userId: string; action: string; entity: string; entityId?: string | null; month?: string | null; detail?: unknown },
+  e: { orgId: string; userId: string | null; action: string; entity: string; entityId?: string | null; month?: string | null; detail?: unknown },
 ): Promise<void> {
   await db.query(
     `INSERT INTO audit_log (id, organization_id, user_id, action, entity, entity_id, month, detail, created_at)

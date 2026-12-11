@@ -189,6 +189,18 @@ const SCHEMA = [
     updated_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_revenue_org ON revenue_entries(organization_id, date)`,
+  // Supporting files on an expense (payment slip, quotation, delivery note...). The main file (the tax invoice
+  // that was read) stays in expenses.receipt_id; these are extra, in display order.
+  `CREATE TABLE IF NOT EXISTS expense_attachments (
+    expense_id TEXT NOT NULL REFERENCES expenses(id) ON DELETE CASCADE,
+    receipt_id TEXT NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+    label TEXT NOT NULL DEFAULT 'other',
+    position INTEGER NOT NULL DEFAULT 0,
+    added_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (expense_id, receipt_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_expense_attachments_receipt ON expense_attachments(receipt_id)`,
   `CREATE TABLE IF NOT EXISTS revoked_tokens (
     jti TEXT PRIMARY KEY,
     expires_at BIGINT NOT NULL
