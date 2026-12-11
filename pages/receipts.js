@@ -290,9 +290,11 @@ window.ReceiptsPage = {
       </div>
       <div class="ocr-field">
         <div class="ocr-field-label">🏷 Category</div>
-        <select class="ocr-field-input" data-field="category">
+        <select class="ocr-field-input" data-field="category" onchange="ReceiptsPage.onCategoryChange(this)">
           <option value="">—</option>
           ${cats.map(c => `<option ${c === r.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+          ${r.category && !cats.includes(r.category) ? `<option value="${esc(r.category)}" selected>${esc(r.category)} (not in list)</option>` : ''}
+          ${this.canApprove() ? `<option value="__new__">＋ New category…</option>` : ''}
         </select>
       </div>
       ${field('vendor_address', '📍 Vendor Address', r.vendor_address || '')}
@@ -502,6 +504,36 @@ window.ReceiptsPage = {
     r._file = null;
     r.attachments = (r._origAttachments || []).map(a => ({ ...a }));
     this.loadAttachment();
+  },
+
+  /** "+ New category…" on the review form (owner/admin): adds it to the property's list and selects it. */
+  async onCategoryChange(select) {
+    if (select.value !== '__new__') { select.dataset.prev = select.value; return; }
+    const prev = select.dataset.prev ?? (this.ocrResult?.category || '');
+    const name = (prompt('New category name') || '').trim().slice(0, 60);
+    if (!name) { select.value = prev; return; }
+    const cats = this.categories();
+    const existing = cats.find(c => c.toLowerCase() === name.toLowerCase());
+    let chosen = existing;
+    if (!existing) {
+      try {
+        // An empty list means the defaults are shown: save them along with the new one
+        await OrganizationApi.update(App.currentCompany, { categories: [...cats, name] });
+        await App.refreshOrganizations();
+        CategoriesSection.data = null;
+        chosen = name;
+        App.showToast('success', `✅ Added "${name}" to this property's categories`);
+      } catch (error) {
+        App.showToast('error', '❌ ' + error.message);
+        select.value = prev;
+        return;
+      }
+      const opt = document.createElement('option');
+      opt.textContent = name;
+      select.insertBefore(opt, select.querySelector('option[value="__new__"]'));
+    }
+    select.value = chosen;
+    select.dataset.prev = chosen;
   },
 
   /** Exchange-rate inputs for foreign-currency receipts; owners/admins enter the THB charged on the card statement. */
