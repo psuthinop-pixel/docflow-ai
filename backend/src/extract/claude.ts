@@ -119,7 +119,23 @@ export function setClaudeCaller(fn?: (req: ClaudeRequest) => Promise<ClaudeField
 
 export const claudeEnabled = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
 
+/**
+ * Errors from the Anthropic API carry its HTTP status (401 for a bad key, 429, 529...). Passed through as is, a 401
+ * would read to the browser as "your DocFlow session ended" and sign the user out. Report them as 502 (upstream).
+ */
+export function upstreamError(e: unknown): Error {
+  const status = (e as { status?: number })?.status;
+  if (typeof status !== 'number') return e as Error;
+  const why =
+    status === 401 || status === 403 ? 'the Claude API key on the server is invalid or revoked (ANTHROPIC_API_KEY)'
+    : status === 429 ? 'the Claude API rate limit was reached; try again in a minute'
+    : status === 529 || status >= 500 ? 'the Claude API is busy or down; try again shortly'
+    : `the Claude API rejected the request (${status})`;
+  return Object.assign(new Error(`Extraction service unavailable: ${why}`), { status: 502, cause: e });
+}
+
 export async function extractWithClaude(req: ClaudeRequest): Promise<ClaudeFields> {
-  const f = await caller(req);
+  let f: ClaudeFields;
+  try { f = await caller(req); } catch (e) { throw upstreamError(e); }
   return { ...f, is_tax_invoice: f.tax_invoice_type === 'full' || f.tax_invoice_type === 'abbreviated' };
 }

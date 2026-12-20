@@ -93,3 +93,11 @@ test('a category Claude made up is dropped; a bad tax ID falls back to the trans
   assert.equal(r.fields.category, '');
   assert.equal(r.fields.vendor_taxid, TAX);
 });
+
+test('a Claude API 401 (bad key) becomes 502, so the browser does not sign the user out', async () => {
+  setClaudeCaller(async () => { throw Object.assign(new Error('401 invalid x-api-key'), { status: 401 }); });
+  await assert.rejects(
+    extractReceipt(Buffer.from('x'), 'image/png', ['Repairs'], 'claude', 'Serve Property'),
+    (e: Error & { status?: number }) => e.status === 502 && /API key/.test(e.message),
+  );
+});

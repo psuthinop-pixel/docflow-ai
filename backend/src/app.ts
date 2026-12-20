@@ -34,6 +34,7 @@ export function createApp(db: Db, corsOrigins: string[] = [], receipts: ReceiptO
       return res.status(err.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ detail: err.message });
     }
     if (err.status && err.status < 500) return res.status(err.status).json({ detail: err.message });
+    if (err.status === 502) { console.error(err); return res.status(502).json({ detail: err.message }); }
     console.error(err);
     res.status(500).json({ detail: 'Internal server error' });
   });
