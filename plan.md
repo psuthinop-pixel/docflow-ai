@@ -105,6 +105,11 @@ From the dashboard UX review of 30 Oct 2026. Items are ordered by priority; each
 - `npm audit` reports 2 moderate advisories in `uuid` (pulled in by `exceljs`). They concern a uuid function that exceljs's export path doesn't call.
 - Tests: branch parsing including the buyer-block trap, API validation, and both workbooks read back cell by cell. 23/23 pass.
 
+## ✅ Done, batch 8: receipt search
+- Receipts has a search box above the status tabs: vendor, invoice no., tax ID (with or without dashes), amount (original or THB), category, note, payer, date and supporting file names. Several words narrow the result. Plus category and from/to date filters.
+- Tab counts follow the search. It survives opening and saving a receipt, and resets on changing property or arriving from a dashboard card.
+- Runs in the browser on the records already loaded (`services/receipt-search.js`); move it to SQL if the list is ever paged.
+
 ## Still open
 - [ ] Unlinked-file cleanup is manual (Settings → Storage, owner, 30+ days). Automate it (Vercel cron) once volume justifies it.
 - [x] Large photos are shrunk to ≤ ~2 MB (upright JPEG, long edge 2400 px) in the browser before upload, with a server safety net; files over 4 MB that can't be shrunk (big PDFs) are refused with a clear message. Files stored before this: `npm run shrink-files` (dry run, then `-- --apply`).

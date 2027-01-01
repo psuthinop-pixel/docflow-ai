@@ -412,7 +412,7 @@ document.addEventListener('keydown', (e) => {
 // Page nav shortcuts
 window.Pages = {
     receipts: () => App.navigate('receipts'),
-    receiptsFiltered: (status) => { ReceiptsPage.statusFilter = status; App.navigate('receipts'); },
+    receiptsFiltered: (status) => { ReceiptsPage.statusFilter = status; ReceiptsPage.search = ReceiptSearch.empty(); App.navigate('receipts'); },
     email: () => App.navigate('email'),
     sheets: () => App.navigate('sheets'),
     reports: () => App.navigate('reports'),
