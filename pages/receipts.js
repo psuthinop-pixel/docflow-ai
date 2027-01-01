@@ -7,13 +7,17 @@ window.ReceiptsPage = {
   expenses: [],
   loading: false,
   statusFilter: 'all',
+  search: ReceiptSearch.empty(),
   fxEdited: null, // 'total_thb' or 'fx_rate': whichever FX input the owner typed in last
   currencies: ['THB', 'USD', 'EUR', 'GBP', 'SGD', 'HKD', 'JPY', 'CNY', 'AUD'],
 
   render(companyId) {
     // Refetch on every visit so approvals and uploads made elsewhere show up;
     // keep the current rows on screen while the same property reloads
-    if (this.lastCompanyId !== companyId) this.expenses = [];
+    if (this.lastCompanyId !== companyId) {
+      this.expenses = [];
+      this.search = ReceiptSearch.empty();
+    }
     this.lastCompanyId = companyId;
     this.loadExpenses(companyId);
 
@@ -81,9 +85,10 @@ window.ReceiptsPage = {
         <div class="card-header">
           <div>
             <div class="card-title">${UI.isFui() ? UI.fui('Processed // receipts') : '💳 Processed Receipts'}</div>
-            <div class="card-subtitle" id="expensesSubtitle">${this.recordCount()}</div>
+            <div class="card-subtitle" id="expensesSubtitle" aria-live="polite">${this.recordCount()}</div>
           </div>
         </div>
+        ${this.renderSearch()}
         <div class="filter-chips" id="statusFilterChips" role="tablist" aria-label="Filter by status">${this.renderFilterChips()}</div>
         <div id="expensesTableContainer">
             ${this.renderExpensesTable()}
@@ -92,15 +97,55 @@ window.ReceiptsPage = {
     `;
   },
 
+  renderSearch() {
+    const s = this.search;
+    return `
+        <div class="receipt-search" role="search" aria-label="Search receipts">
+          <div class="receipt-search-box">
+            ${UI.svg('search')}
+            <input class="form-input" type="search" id="receiptSearch" value="${esc(s.q)}" autocomplete="off"
+              placeholder="Vendor, invoice no., tax ID, amount, note…" aria-label="Search receipts"
+              oninput="ReceiptsPage.setSearch('q', this.value)">
+          </div>
+          <select class="form-select" id="receiptSearchCategory" aria-label="Category" onchange="ReceiptsPage.setSearch('category', this.value)">${this.renderCategoryOptions()}</select>
+          <label class="receipt-search-date">From <input class="form-input" type="date" id="receiptSearchFrom" value="${esc(s.from)}" onchange="ReceiptsPage.setSearch('from', this.value)"></label>
+          <label class="receipt-search-date">To <input class="form-input" type="date" id="receiptSearchTo" value="${esc(s.to)}" onchange="ReceiptsPage.setSearch('to', this.value)"></label>
+          <button class="btn btn-ghost btn-sm" id="receiptSearchClear" onclick="ReceiptsPage.clearSearch()" ${ReceiptSearch.isActive(s) ? '' : 'hidden'}>✕ Clear</button>
+        </div>`;
+  },
+
+  // The property's list plus any older name still on a receipt (closed months keep theirs)
+  renderCategoryOptions() {
+    const names = [...new Set([...this.categories(), ...this.expenses.map(e => e.category), this.search.category].filter(Boolean))];
+    return `<option value="">All categories</option>${names.map(c => `<option value="${esc(c)}" ${c === this.search.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}`;
+  },
+
+  setSearch(key, value) {
+    this.search[key] = value;
+    this.refreshList();
+  },
+
+  clearSearch() {
+    this.search = ReceiptSearch.empty();
+    for (const id of ['receiptSearch', 'receiptSearchFrom', 'receiptSearchTo']) {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    }
+    this.refreshList();
+    document.getElementById('receiptSearch')?.focus();
+  },
+
   renderFilterChips() {
+    // Counts follow the search, so a match under another status is easy to spot
+    const found = ReceiptSearch.filter(this.expenses, this.search);
     const filters = [
       ['all', 'All'], ['draft', 'Drafts'], ['confirmed', 'Awaiting approval'], ['approved', 'Approved'], ['disabled', 'Disabled'],
       ['fx', UI.isFui() ? 'FX pending' : '💱 Needs THB amount'],
     ];
     return filters.map(([key, label]) => {
-      const count = key === 'all' ? this.expenses.length
-        : key === 'fx' ? this.expenses.filter(e => Money.fxPending(e)).length
-        : this.expenses.filter(e => e.status === key).length;
+      const count = key === 'all' ? found.length
+        : key === 'fx' ? found.filter(e => Money.fxPending(e)).length
+        : found.filter(e => e.status === key).length;
       if (key === 'fx' && !count && this.statusFilter !== 'fx') return '';
       return `<button class="filter-chip ${this.statusFilter === key ? 'active' : ''}"${UI.isFui() ? ` role="tab" aria-selected="${this.statusFilter === key}"` : ''} onclick="ReceiptsPage.setFilter('${key}')">${label} · ${count}</button>`;
     }).join('');
@@ -108,7 +153,8 @@ window.ReceiptsPage = {
 
   recordCount() {
     const n = this.expenses.length;
-    return `${n} record${n === 1 ? '' : 's'}`;
+    const all = `${n} record${n === 1 ? '' : 's'}`;
+    return ReceiptSearch.isActive(this.search) ? `${ReceiptSearch.filter(this.expenses, this.search).length} of ${all} match your search` : all;
   },
 
   setFilter(status) {
@@ -123,6 +169,10 @@ window.ReceiptsPage = {
     if (chips) chips.innerHTML = this.renderFilterChips();
     const subtitle = document.getElementById('expensesSubtitle');
     if (subtitle) subtitle.textContent = this.recordCount();
+    const category = document.getElementById('receiptSearchCategory');
+    if (category && document.activeElement !== category) category.innerHTML = this.renderCategoryOptions();
+    const clear = document.getElementById('receiptSearchClear');
+    if (clear) clear.hidden = !ReceiptSearch.isActive(this.search);
   },
 
   renderExpensesTable() {
@@ -133,9 +183,17 @@ window.ReceiptsPage = {
     if (this.expenses.length === 0) return '<div style="padding:20px;text-align:center;color:var(--text-secondary)">No receipts yet — upload one above.</div>';
 
     // Keep each record's index into this.expenses: the row actions look it up by index
+    const searching = ReceiptSearch.isActive(this.search);
+    const found = new Set(ReceiptSearch.filter(this.expenses, this.search));
     const rows = this.expenses
       .map((e, idx) => ({ e, idx }))
+      .filter(({ e }) => found.has(e))
       .filter(({ e }) => this.statusFilter === 'all' || (this.statusFilter === 'fx' ? Money.fxPending(e) : e.status === this.statusFilter));
+    if (rows.length === 0 && searching) {
+      return `<div style="padding:20px;text-align:center;color:var(--text-secondary)">${found.size
+        ? `No matches with this status, but ${found.size} under other statuses. <button class="btn btn-secondary btn-sm" style="margin-left:8px" onclick="ReceiptsPage.setFilter('all')">Show all matches</button>`
+        : 'No receipts match your search. <button class="btn btn-secondary btn-sm" style="margin-left:8px" onclick="ReceiptsPage.clearSearch()">Clear search</button>'}</div>`;
+    }
     if (rows.length === 0) return `<div style="padding:20px;text-align:center;color:var(--text-secondary)">${this.statusFilter === 'fx' ? 'No receipts waiting for an exchange rate.' : 'Nothing here — no records with this status.'}</div>`;
 
     const F = UI.isFui();

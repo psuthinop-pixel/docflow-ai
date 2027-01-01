@@ -637,6 +637,81 @@ ul {
     font-weight: 600;
 }
 
+/* ─── Receipt search ─── */
+.receipt-search {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+}
+
+.receipt-search-box {
+    position: relative;
+    flex: 1 1 280px;
+}
+
+.receipt-search-box .ic {
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-muted);
+    pointer-events: none;
+}
+
+.receipt-search-box .form-input {
+    padding-left: 38px;
+}
+
+.receipt-search .form-select {
+    flex: 0 1 190px;
+    width: auto;
+}
+
+.receipt-search-date {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+}
+
+.receipt-search-date .form-input {
+    width: 150px;
+}
+
+.receipt-search [hidden] {
+    display: none;
+}
+
+@media (max-width: 680px) {
+    .receipt-search-box,
+    .receipt-search .form-select {
+        flex: 1 1 100%;
+    }
+
+    .receipt-search-date {
+        flex: 1 1 130px;
+        min-width: 0;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 4px;
+    }
+
+    .receipt-search-date .form-input {
+        width: 100%;
+        min-width: 0;
+        padding: 10px 6px;
+    }
+
+    /* 16px stops iOS zooming the page when a field is focused */
+    .receipt-search .form-input,
+    .receipt-search .form-select {
+        font-size: 16px;
+    }
+}
+
 /* ─── Grid Layouts ─── */
 .grid-2 {
     display: grid;
